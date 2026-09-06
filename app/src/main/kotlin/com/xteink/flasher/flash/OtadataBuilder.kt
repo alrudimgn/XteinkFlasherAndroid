@@ -1,0 +1,100 @@
+package com.xteink.flasher.flash
+
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+
+/**
+ * Builds and parses Xteink_Flasher-compatible ESP-IDF OTA data.
+ *
+ * The working Windows flasher erases the whole 8 KB otadata partition and then
+ * writes one select entry in sector 0:
+ *   [ota_seq:4 LE] [0xFF x 24] [crc32:4 LE] [0xFF padding]
+ *
+ * ota_seq=1 selects app0, ota_seq=2 selects app1.
+ */
+object OtadataBuilder {
+
+    const val ENTRY_SIZE = 32
+
+    data class OtaStatus(
+        val otaSeq: Long,
+        val storedCrc: Long,
+        val expectedCrc: Long,
+        val crcValid: Boolean,
+        val activeSlot: Int,
+        val isErased: Boolean
+    )
+
+    fun build(slot: Int): ByteArray {
+        require(slot == 0 || slot == 1) { "Slot must be 0 or 1" }
+
+        val otaSeq = (slot + 1).toLong()
+        val output = ByteArray(FlashConfig.OTADATA_SIZE) { 0xFF.toByte() }
+        writeUInt32(output, 0, otaSeq)
+        writeUInt32(output, 28, computeSeqCrc(otaSeq))
+        return output
+    }
+
+    fun parse(data: ByteArray): OtaStatus {
+        require(data.size >= 32) { "Otadata must be at least 32 bytes" }
+
+        val otaSeq = readUInt32(data, 0)
+        val storedCrc = readUInt32(data, 28)
+
+        if (otaSeq == 0xFFFFFFFFL) {
+            return OtaStatus(
+                otaSeq = otaSeq,
+                storedCrc = storedCrc,
+                expectedCrc = 0,
+                crcValid = true,
+                activeSlot = -1,
+                isErased = true
+            )
+        }
+
+        val expectedCrc = computeSeqCrc(otaSeq)
+        return OtaStatus(
+            otaSeq = otaSeq,
+            storedCrc = storedCrc,
+            expectedCrc = expectedCrc,
+            crcValid = storedCrc == expectedCrc,
+            activeSlot = ((otaSeq - 1L) % 2L).toInt(),
+            isErased = false
+        )
+    }
+
+    private fun readUInt32(data: ByteArray, offset: Int): Long {
+        return ByteBuffer.wrap(data, offset, 4)
+            .order(ByteOrder.LITTLE_ENDIAN)
+            .int
+            .toLong() and 0xFFFFFFFFL
+    }
+
+    private fun writeUInt32(data: ByteArray, offset: Int, value: Long) {
+        val bytes = ByteBuffer.allocate(4)
+            .order(ByteOrder.LITTLE_ENDIAN)
+            .putInt(value.toInt())
+            .array()
+        System.arraycopy(bytes, 0, data, offset, 4)
+    }
+
+    /**
+     * Matches Python: binascii.crc32(struct.pack("<I", ota_seq), 0xFFFFFFFF).
+     */
+    private fun computeSeqCrc(otaSeq: Long): Long {
+        var crc = 0L
+        var value = otaSeq
+        repeat(4) {
+            crc = crc xor (value and 0xFFL)
+            repeat(8) {
+                crc = if ((crc and 1L) != 0L) {
+                    (crc ushr 1) xor 0xEDB88320L
+                } else {
+                    crc ushr 1
+                }
+            }
+            value = value ushr 8
+        }
+        return (crc xor 0xFFFFFFFFL) and 0xFFFFFFFFL
+    }
+}

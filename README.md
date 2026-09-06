@@ -1,0 +1,532 @@
+# XteinkFlasher Android
+
+Нативное Android-приложение для прошивки и обслуживания **Xteink X4** (ESP32-C3) через USB-C OTG.  
+Полный порт протокола ROM bootloader ESP32-C3 на Kotlin. Работает без внешних зависимостей (Termux, esptool, root).
+
+## Содержание
+
+- [Возможности](#возможности)
+- [Требования](#требования)
+- [Сборка](#сборка)
+- [Установка и запуск](#установка-и-запуск)
+- [Режимы работы](#режимы-работы)
+- [Архитектура проекта](#архитектура-проекта)
+- [Технологический стек](#технологический-стек)
+- [Протокол ESP32-C3 ROM bootloader](#протокол-esp32-c3-rom-bootloader)
+- [Автоматический вход в bootloader](#автоматический-вход-в-bootloader)
+- [Разделы flash Xteink X4](#разделы-flash-xteink-x4)
+- [Otadata](#otadata)
+- [USB-совместимость](#usb-совместимость)
+- [Troubleshooting](#troubleshooting)
+- [Связанные проекты](#связанные-проекты)
+
+---
+
+## Возможности
+
+| # | Режим | Описание |
+|---|---|---|
+| 1 | **App-only** | Прошивка `.bin` в выбранный OTA-слот + переключение активного |
+| 2 | **Full Recovery** | Запись `bootloader.bin` + `partitions.bin` + otadata + app в оба слота |
+| 3 | **Switch Slot** | Переключение активного OTA-слота без файла прошивки |
+| 4 | **Read OTA Status** | Чтение текущего OTA-состояния (ota_seq, CRC, активный слот) |
+| 5 | **Backup** | Полный дамп 16 MiB flash |
+| 6 | **Restore** | Восстановление flash из бэкапа |
+
+Дополнительно:
+- Автоматический вход в bootloader через DTR/RTS (кнопки на устройстве нажимать не нужно)
+- Выбор скорости соединения: `115200`, `230400`, `460800` (по умолчанию), `921600`
+- Выбор файла прошивки через Storage Access Framework (SAF)
+- Лог операций в реальном времени с цветовой индикацией и кнопкой копирования
+- Подтверждение перед опасными операциями (смена слота, восстановление)
+- Вычисление SHA-256 при бэкапе
+
+---
+
+## Требования
+
+| Параметр | Значение |
+|---|---|
+| Android | 8.0+ (API 26) |
+| USB | USB Host (OTG) |
+| Устройство | Xteink X4 (ESP32-C3, USB VID:PID `0x303A:0x1001`) |
+| Кабель | USB-C OTG |
+| Root | Не требуется |
+| Termux | Не требуется |
+
+---
+
+## Сборка
+
+### Через build.bat (Windows)
+
+```cmd
+cd XteinkFlasherAndroid
+build.bat
+```
+
+Скрипт устанавливает `ANDROID_HOME` и `JAVA_HOME`, затем вызывает Gradle.
+
+### Через Gradle напрямую
+
+```bash
+cd XteinkFlasherAndroid
+./gradlew assembleDebug
+```
+
+Или для release:
+
+```bash
+./gradlew assembleRelease
+```
+
+### Результат
+
+```text
+app/build/outputs/apk/debug/app-debug.apk
+```
+
+### Иконка приложения
+
+APK собирается с launcher-иконкой X4 из изображения:
+
+```text
+C:/Users/Alexander/OneDrive/Desktop/photo_2026-05-29_07-18-16.jpg
+```
+
+Ресурсы иконки:
+- `app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml`
+- `app/src/main/res/mipmap-anydpi-v26/ic_launcher_round.xml`
+- `app/src/main/res/mipmap-*/ic_launcher.png`
+- `app/src/main/res/mipmap-*/ic_launcher_foreground.png`
+
+### Требования для сборки
+
+| Компонент | Версия |
+|---|---|
+| JDK | 17 |
+| Android SDK | compileSdk 36 |
+| Gradle | 8.9 (wrapper) |
+| AGP | 8.7.3 |
+| Kotlin | 2.1.0 |
+
+---
+
+## Установка и запуск
+
+1. Скопируйте `app-debug.apk` на телефон
+2. Разрешите установку из неизвестных источников
+3. Установите APK
+4. Подключите Xteink X4 через USB-C OTG
+5. При появлении диалога «Открыть приложение при подключении USB?» — нажмите «ОК»
+6. Или запустите приложение вручную из списка приложений
+
+### Первый запуск
+
+1. На экране **Connection** нажмите **Refresh** для поиска USB-устройств
+2. Выберите Xteink X4 (VID:PID `303A:1001`)
+3. Выберите скорость. Рекомендуется `460800`; `921600` можно попробовать, если соединение стабильно
+4. Нажмите **Connect** — приложение запросит разрешение на доступ к USB
+5. После подключения откроется главный экран с 6 режимами
+
+---
+
+## Режимы работы
+
+### 1. App-Only Flash
+
+Записывает файл прошивки `.bin` в выбранный OTA-слот (app0 или app1) и переключает активный слот.
+
+**Файлы:** app `.bin` (выбор через SAF)
+
+**Последовательность:**
+1. Подключение → вход в bootloader → sync → смена скорости → SPI attach
+2. Запись app в выбранный слот (блоками по 1024 байта)
+3. Запись otadata для активации слота
+4. Перезагрузка устройства
+
+### 2. Full Recovery
+
+Полное восстановление: bootloader + таблица разделов + otadata + прошивка в оба слота.
+
+**Файлы:** `bootloader.bin`, `partitions.bin`, app `.bin`
+
+**Записывает за одну операцию:**
+
+| Адрес | Файл |
+|---|---|
+| `0x000000` | `bootloader.bin` |
+| `0x008000` | `partitions.bin` |
+| `0x00E000` | сгенерированный otadata |
+| `0x010000` | app в `app0` |
+| `0x650000` | app в `app1` |
+
+Оба слота получают одну прошивку — загрузчик не сможет уйти в старую версию.
+
+### 3. Switch Slot
+
+Переключение активного OTA-слота **без файла прошивки**. Устройство перезагружается в выбранный слот.
+
+Применение:
+- Откат на предыдущую прошивку
+- Переключение между двумя уже записанными прошивками
+
+### 4. Read OTA Status
+
+Читает первую OTA-запись из раздела `otadata` (32 байта) и показывает:
+- `ota_seq` — номер OTA-последовательности
+- `CRC` — сохранённый и ожидаемый
+- Активный слот (app0 / app1)
+- Адрес активного слота
+
+### 5. Backup Flash
+
+Полный дамп 16 MiB flash через SPI_READ (блоки по 64 байта, без stub).
+
+**Время:** зависит от выбранной скорости USB/ROM bootloader. По умолчанию используется `460800`.
+
+Результат сохраняется через SAF (SaveDocument). После чтения вычисляется SHA-256.
+
+### 6. Restore Flash
+
+Восстановление flash из файла бэкапа. Требует подтверждения (диалог).
+
+После записи выполняется перезагрузка устройства.
+
+---
+
+## Архитектура проекта
+
+```text
+app/src/main/kotlin/com/xteink/flasher/
+├── MainActivity.kt                # NavHost, маршрутизация экранов
+│
+├── esp/                           # Протокол ROM bootloader
+│   ├── SlipCodec.kt               # SLIP framing (0xC0 delimiter)
+│   ├── EspCommand.kt              # Команды, payload builders, парсинг ответов
+│   ├── EspCommandExecutor.kt      # Отправка команд, чтение SLIP-ответов, trySync
+│   ├── EspBootloader.kt           # sync, chip probe, SPI attach, change baud
+│   ├── EspFlashWriter.kt          # writeFlash: FLASH_BEGIN/DATA/END, 1024-byte blocks
+│   └── EspFlashReader.kt          # readFlash: SPI_READ, 64-byte chunks
+│
+├── flash/                         # Логика прошивки
+│   ├── FlashConfig.kt             # Адреса и размеры разделов
+│   ├── FlashEngine.kt             # 6 режимов прошивки, оркестрация
+│   ├── FlashProgress.kt           # Sealed class: Connecting → Syncing → Writing → Complete
+│   └── OtadataBuilder.kt          # Генерация/парсинг otadata с CRC32
+│
+├── usb/                           # USB Host API
+│   ├── CdcAcmDevice.kt            # CDC ACM bulk transfer, DTR/RTS, enterBootloader
+│   ├── UsbDeviceWatcher.kt        # BroadcastReceiver: USB attach/detach
+│   └── UsbSerialManager.kt        # UsbManager, permission, CDC ACM device discovery
+│
+├── ui/                            # Jetpack Compose UI
+│   ├── screens/
+│   │   ├── ConnectionScreen.kt    # Список USB-устройств, подключение
+│   │   ├── HomeScreen.kt          # 6 карточек режимов
+│   │   ├── FlashScreen.kt         # App/full flash: file pickers, slot selector, progress
+│   │   ├── SlotSwitchScreen.kt    # Переключение слота с подтверждением
+│   │   ├── OtaStatusScreen.kt     # Чтение и отображение OTA-состояния
+│   │   └── BackupScreen.kt        # Backup/restore с SAF и подтверждением
+│   ├── viewmodel/
+│   │   ├── ConnectionViewModel.kt # USB device state, permission, connect/disconnect
+│   │   └── FlashViewModel.kt      # Flash operation state, file picking, progress
+│   ├── components/
+│   │   ├── LogViewer.kt           # Scrollable log с цветовой индикацией
+│   │   ├── FilePickerButton.kt    # SAF OpenDocument / CreateDocument
+│   │   └── SlotSelector.kt        # Radio buttons: app0 / app1
+│   └── theme/
+│       ├── Color.kt               # Material 3 dark palette
+│       ├── Theme.kt               # MaterialTheme wrapper
+│       └── Type.kt                # Monospace typography
+│
+└── util/                          # Утилиты
+    ├── Hex.kt                     # Hex formatting (toHex, toHex08, bytesToHex)
+    ├── Logger.kt                   # Ring buffer logger, StateFlow<List<Entry>>
+    └── FileUtils.kt               # SAF helpers: getDisplayName, getSize, copyToTempFile
+```
+
+---
+
+## Технологический стек
+
+| Слой | Технология |
+|---|---|
+| UI | Jetpack Compose + Material 3 |
+| Навигация | Navigation Compose |
+| Состояние | ViewModel + StateFlow |
+| Файлы | Storage Access Framework (SAF) |
+| USB | Android USB Host API (`UsbManager`, `UsbDeviceConnection`) |
+| Протокол | ROM bootloader (чистый Kotlin, без esptool; stub отключён по умолчанию) |
+| Язык | Kotlin 2.1.0 |
+| Сборка | AGP 8.7.3, Gradle 8.9 |
+
+### Зависимости (app/build.gradle.kts)
+
+```text
+androidx.core:core-ktx:1.15.0
+androidx.lifecycle:lifecycle-runtime-ktx:2.8.7
+androidx.lifecycle:lifecycle-viewmodel-compose:2.8.7
+androidx.activity:activity-compose:1.9.3
+androidx.navigation:navigation-compose:2.8.5
+androidx.compose:compose-bom:2024.12.01
+androidx.compose.material3:material3
+androidx.compose.material:material-icons-extended
+androidx.documentfile:documentfile:1.0.1
+```
+
+Никаких внешних библиотек для USB или протокола прошивки не используется.
+
+---
+
+## Протокол ESP32-C3 ROM bootloader
+
+Приложение реализует прямое взаимодействие с ROM bootloader ESP32-C3 без загрузки stub-программы в рабочем режиме. Экспериментальный загрузчик stub оставлен в коде, но отключён по умолчанию: текущая реализация stub запускается, однако не обслуживает все нужные команды flash/read в этом приложении.
+
+### SLIP framing
+
+Каждый пакет оборачивается в SLIP (Serial Line Internet Protocol):
+
+| Байт | Значение |
+|---|---|
+| `0xC0` | Делитель кадра (начало и конец) |
+| `0xDB 0xDC` | Экранирование `0xC0` внутри данных |
+| `0xDB 0xDD` | Экранирование `0xDB` внутри данных |
+
+### Формат команды (request)
+
+```text
+[direction:1] [command:1] [size:2 LE] [checksum:4 LE] [payload:N]
+```
+
+- `direction` = `0x00` (request)
+- `checksum` = XOR байтов payload начиная с offset 16, init = `0xEF`
+
+### Формат ответа (response)
+
+```text
+[direction:1] [command:1] [size:2 LE] [value:4 LE] [payload:N]
+```
+
+- `direction` = `0x01` (response)
+- `value` = возвращаемое значение (для READ_REG — содержимое регистра)
+- первые 2 байта после ожидаемых данных ответа = `status` и `error_code`
+- ROM может добавить ещё 2 зарезервированных байта после статуса
+
+### Команды ROM bootloader
+
+| ID | Команда | Назначение |
+|---|---|---|
+| `0x02` | FLASH_BEGIN | Начало записи flash (size, blocks, block_size, addr) |
+| `0x03` | FLASH_DATA | Блок данных (data + padding до block_size) |
+| `0x04` | FLASH_END | Завершение записи (execute: 0=reboot, 1=stay) |
+| `0x08` | SYNC | Синхронизация с bootloader |
+| `0x0A` | READ_REG | Чтение регистра (chip detect, MAC) |
+| `0x0B` | SPI_SET_PARAMS | Параметры flash (size, block, sector, page) |
+| `0x0D` | SPI_ATTACH | Подключение к SPI flash |
+| `0x0E` | SPI_READ | Чтение flash (без stub, 64 байта за раз) |
+| `0x0F` | CHANGE_BAUD | Смена baud rate |
+
+### SYNC-пакет
+
+```text
+0x07 0x07 0x12 0x20 0x55 x 32
+```
+
+Отправляется до 100 раз с интервалом 10 мс до получения ответа.
+
+### Определение чипа
+
+Xteink X4 определяется как ESP32-C3 по USB Serial/JTAG VID:PID `303A:1001` и поддерживаемому bootloader-протоколу.
+
+В логе также выводится probe-значение регистра `0x40001000`, например:
+
+```text
+Chip: ESP32-C3 (USB Serial/JTAG, probe=0x1B31506F)
+```
+
+Для ESP32-C3 это probe-значение не является универсальным chip ID. Поэтому старый вывод `Unknown (0x1B31506F)` вводил в заблуждение и заменён на явное `ESP32-C3`.
+
+### Flash write sequence
+
+1. `FLASH_BEGIN(size, blocks, block_size=1024, addr)` — подготовка области
+2. `FLASH_DATA(seq, data)` x N — отправка блоков по 1024 байта
+3. `FLASH_END(execute)` — завершение (reboot или stay)
+
+### Flash read sequence (без stub)
+
+Используется `SPI_READ` (0x0E) с порцией 64 байта за запрос. Медленнее, чем stub-чтение, но не требует загрузки дополнительной программы в RAM. Для экрана OTA Status читаются только первые 32 байта `otadata`, поэтому проверка активного слота выполняется заметно быстрее, чем полный read раздела 8 KB.
+
+---
+
+## Автоматический вход в bootloader
+
+Xteink X4 определяется как ESP32-C3 USB Serial/JTAG (`VID:PID 303A:1001`). Для него используется специальная USB Serial/JTAG reset-последовательность через CDC ACM `SET_CONTROL_LINE_STATE`, совместимая с esptool-js. Нажимать кнопки на устройстве обычно **не нужно**, если USB Serial/JTAG download mode не отключён и текущая прошивка не глушит USB.
+
+### Механизм
+
+USB CDC ACM `SET_CONTROL_LINE_STATE` (request `0x22`) передаёт состояние DTR/RTS во встроенный USB Serial/JTAG контроллер ESP32-C3. Это **не** классическая схема USB-UART, где DTR физически подключён к GPIO9, а RTS к EN.
+
+### Последовательность входа
+
+```text
+Шаг 1: DTR=OFF, RTS=OFF (100 мс)
+Шаг 2: DTR=ON,  RTS=OFF (100 мс)
+Шаг 3: DTR=OFF, RTS=ON
+Шаг 4: DTR=OFF, RTS=ON  (повтор)
+Шаг 5: DTR=OFF, RTS=OFF (100 мс)
+```
+
+### USB control transfer
+
+```text
+requestType = 0x21  (OUT | CLASS | INTERFACE)
+request     = 0x22  (SET_CONTROL_LINE_STATE)
+value       = (DTR ? 0x1 : 0) | (RTS ? 0x2 : 0)
+index       = control interface ID
+buffer      = null
+timeout     = 5000 мс
+```
+
+### Реализация
+
+```text
+CdcAcmDevice.setDtrRts(dtr, rts)    — отправка control transfer
+CdcAcmDevice.enterBootloader()      — USB Serial/JTAG reset-последовательность
+FlashEngine.connect()               — вызывает enterBootloader() перед sync
+```
+
+---
+
+## Разделы flash Xteink X4
+
+Xteink X4 — ESP32-C3 с 16 MiB flash. Таблица разделов:
+
+| Раздел | Тип | Адрес | Размер |
+|---|---|---|---|
+| `nvs` | data/nvs | `0x009000` | 20 KB |
+| `otadata` | data/ota | `0x00E000` | 8 KB |
+| `app0` / `ota_0` | app | `0x010000` | 6400 KB |
+| `app1` / `ota_1` | app | `0x650000` | 6400 KB |
+| `spiffs` | data/spiffs | `0xC90000` | 3456 KB |
+| `coredump` | data/coredump | `0xFF0000` | 64 KB |
+
+Максимальный размер app-прошивки для одного слота: **6 553 600 байт** (`0x640000`).
+
+---
+
+## Otadata
+
+Раздел `otadata` (8 KB = 2 сектора по 4 KB) хранит информацию об активном OTA-слоте.
+
+### Формат
+
+```text
+Сектор 0: [ota_seq:4 LE] [0xFF x 24] [crc32:4 LE] [0xFF x 4064]
+Сектор 1: 0xFF x 4096 (стёртый)
+```
+
+### Алгоритм выбора слота
+
+```text
+slot = (ota_seq - 1) % 2
+```
+
+### CRC32
+
+CRC считается только по 4 байтам `ota_seq`, как в рабочем Windows-проекте `Xteink_Flasher`:
+
+```text
+binascii.crc32(struct.pack("<I", ota_seq), 0xFFFFFFFF)
+```
+
+| Слот | ota_seq | CRC |
+|---|---|---|
+| app0 | 1 | `0x4743989A` |
+| app1 | 2 | `0x55F63774` |
+
+### Реализация
+
+`OtadataBuilder.build(slot)` генерирует 8 KB бинарник в том же формате, что и Windows-проект.  
+`OtadataBuilder.parse(data)` извлекает `OtaStatus` с валидацией CRC.
+
+---
+
+## USB-совместимость
+
+### USB device filter
+
+Приложение распознаёт устройства по `device_filter.xml`:
+
+| Описание | VID | PID | Class |
+|---|---|---|---|
+| ESP32-C3 USB-Serial/JTAG | `0x303A` (12346) | `0x1001` (4097) | — |
+| Generic CDC ACM | — | — | `0x02` / sub `0x02` |
+
+### CDC ACM интерфейсы
+
+ESP32-C3 USB-JTAG представляет два интерфейса:
+
+| Интерфейс | Класс | Назначение |
+|---|---|---|
+| 0 | `0x02` (CDC Control) | Control transfers (DTR/RTS, SET_LINE_CODING) |
+| 1 | `0x0A` (CDC Data) | Bulk IN/OUT (данные прошивки) |
+
+### Работа без root
+
+Приложение использует стандартный Android USB Host API:
+- `UsbManager.getDeviceList()` — поиск устройств
+- `UsbManager.requestPermission()` — запрос доступа
+- `UsbDeviceConnection.controlTransfer()` — DTR/RTS
+- `UsbDeviceConnection.bulkTransfer()` — данные
+
+Root, `/dev/ttyACM0`, Termux и `su -c` не требуются.
+
+---
+
+## Troubleshooting
+
+### Bootloader sync failed
+
+- Проверьте USB-C OTG кабель
+- Отключите и подключите устройство заново
+- Убедитесь, что устройство не в состоянии глубокого сна (deep sleep)
+- Попробуйте другой USB-порт или OTG-адаптер
+
+### USB device not found
+
+- Проверьте, что Xteink X4 подключён и определён в настройках Android → USB
+- Убедитесь, что VID:PID = `303A:1001`
+- Нажмите **Refresh** на экране Connection
+
+### controlTransfer failed
+
+- Некоторые устройства/кабели не поддерживают CDC ACM control transfers
+- Попробуйте другой кабель (не все USB-C кабели передают все линии)
+- Проверьте, что приложение получило разрешение на USB-доступ
+
+### Файл прошивки слишком большой
+
+Максимальный размер: **6 553 600 байт** (6400 KB = 0x640000).  
+Проверьте, что выбран правильный файл (app firmware, а не полный дамп).
+
+### Бэкап занимает очень много времени
+
+Чтение flash без stub использует `SPI_READ` по 64 байта за раз.  
+16 MiB в ROM-only режиме читается медленно; при меньшей скорости это может занять десятки минут.
+
+### Приложение не запускается
+
+- Минимум Android 8.0 (API 26)
+- Требуется USB Host (OTG) — не все планшеты/телефоны поддерживают
+- Убедитесь, что в настройках разрешена установка из неизвестных источников
+
+---
+
+## Связанные проекты
+
+| Проект | Описание |
+|---|---|
+| `Xteink_Flasher/` | Windows GUI (CustomTkinter + PyInstaller + esptool) |
+| `xteink_x4_android_ota_slot/x4_flash_android.sh` | Bash-скрипт для Android/Termux (требует root) |
+| `ESPFlasher-X4/` | C# reference implementation (прототип для порта) |

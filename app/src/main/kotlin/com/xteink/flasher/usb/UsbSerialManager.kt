@@ -1,0 +1,120 @@
+package com.xteink.flasher.usb
+
+import android.app.PendingIntent
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.hardware.usb.UsbDevice
+import android.hardware.usb.UsbDeviceConnection
+import android.hardware.usb.UsbManager
+import android.os.Build
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlin.coroutines.resume
+
+class UsbSerialManager(private val context: Context) {
+
+    companion object {
+        private const val ACTION_USB_PERMISSION = "com.xteink.flasher.USB_PERMISSION"
+        // ESP32-C3 USB-Serial/JTAG VID:PID
+        private const val ESP32C3_VID = 0x303A
+        private const val ESP32C3_PID = 0x1001
+        // CDC ACM class
+        private const val USB_CLASS_CDC = 2
+        private const val USB_CLASS_CDC_DATA = 0x0A
+    }
+
+    private val usbManager: UsbManager =
+        context.getSystemService(Context.USB_SERVICE) as UsbManager
+
+    fun getAllDevices(): List<UsbDevice> = usbManager.deviceList.values.toList()
+
+    fun getCdcDevices(): List<UsbDevice> {
+        return usbManager.deviceList.values.filter { device ->
+            isCdcAcmDevice(device) || isEsp32C3(device)
+        }
+    }
+
+    fun isCdcAcmDevice(device: UsbDevice): Boolean {
+        for (i in 0 until device.interfaceCount) {
+            val iface = device.getInterface(i)
+            if (iface.interfaceClass == USB_CLASS_CDC ||
+                iface.interfaceClass == USB_CLASS_CDC_DATA
+            ) {
+                return true
+            }
+        }
+        return false
+    }
+
+    fun isEsp32C3(device: UsbDevice): Boolean {
+        return device.vendorId == ESP32C3_VID && device.productId == ESP32C3_PID
+    }
+
+    fun hasPermission(device: UsbDevice): Boolean {
+        return usbManager.hasPermission(device)
+    }
+
+    fun requestPermission(device: UsbDevice): Boolean {
+        if (usbManager.hasPermission(device)) return true
+        val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            PendingIntent.FLAG_MUTABLE
+        } else {
+            0
+        }
+        val permissionIntent = PendingIntent.getBroadcast(
+            context, 0, Intent(ACTION_USB_PERMISSION), flags
+        )
+        usbManager.requestPermission(device, permissionIntent)
+        return false
+    }
+
+    suspend fun requestPermissionAsync(device: UsbDevice): Boolean {
+        if (usbManager.hasPermission(device)) return true
+
+        return suspendCancellableCoroutine { cont ->
+            val receiver = object : BroadcastReceiver() {
+                override fun onReceive(ctx: Context, intent: Intent) {
+                    if (intent.action == ACTION_USB_PERMISSION) {
+                        val dev = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            intent.getParcelableExtra(UsbManager.EXTRA_DEVICE, UsbDevice::class.java)
+                        } else {
+                            @Suppress("DEPRECATION")
+                            intent.getParcelableExtra(UsbManager.EXTRA_DEVICE)
+                        }
+                        val granted = intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)
+                        if (dev?.deviceName == device.deviceName) {
+                            context.unregisterReceiver(this)
+                            cont.resume(granted)
+                        }
+                    }
+                }
+            }
+
+            val filter = IntentFilter(ACTION_USB_PERMISSION)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                context.registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
+            } else {
+                context.registerReceiver(receiver, filter)
+            }
+
+            val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                PendingIntent.FLAG_MUTABLE
+            } else {
+                0
+            }
+            val permissionIntent = PendingIntent.getBroadcast(
+                context, 0, Intent(ACTION_USB_PERMISSION), flags
+            )
+            usbManager.requestPermission(device, permissionIntent)
+
+            cont.invokeOnCancellation {
+                try { context.unregisterReceiver(receiver) } catch (_: Exception) {}
+            }
+        }
+    }
+
+    fun openDevice(device: UsbDevice): UsbDeviceConnection? {
+        return usbManager.openDevice(device)
+    }
+}

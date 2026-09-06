@@ -1,0 +1,11 @@
+# Local Android/Gradle configuration and generated build artifacts
+local.properties
+.gradle/
+.kotlin/
+**/build/
+
+# IDE and operating-system files
+.idea/
+*.iml
+.DS_Store
+Thumbs.db
