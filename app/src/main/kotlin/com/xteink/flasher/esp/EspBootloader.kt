@@ -3,7 +3,7 @@ package com.xteink.flasher.esp
 import com.xteink.flasher.usb.CdcAcmDevice
 
 /**
- * High-level ESP32-C3 ROM bootloader operations.
+ * High-level ESP32-C3 / ESP32-S3 ROM bootloader operations.
  */
 class EspBootloader(private val executor: EspCommandExecutor) {
 
@@ -20,7 +20,7 @@ class EspBootloader(private val executor: EspCommandExecutor) {
 
     /**
      * Read the chip detect magic register to identify the chip.
-     * @return Register value (0x1B170A0F for ESP32-C3)
+     * @return ROM chip identification register value
      */
     fun readChipMagic(): Long {
         val response = executor.executeCommand(

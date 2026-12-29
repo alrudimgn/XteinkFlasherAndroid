@@ -16,9 +16,9 @@ class UsbSerialManager(private val context: Context) {
 
     companion object {
         private const val ACTION_USB_PERMISSION = "com.xteink.flasher.USB_PERMISSION"
-        // ESP32-C3 USB-Serial/JTAG VID:PID
-        private const val ESP32C3_VID = 0x303A
-        private const val ESP32C3_PID = 0x1001
+        // ESP32-C3 and ESP32-S3 USB-Serial/JTAG VID:PID
+        private const val ESP_USB_SERIAL_VID = 0x303A
+        private const val ESP_USB_SERIAL_PID = 0x1001
         // CDC ACM class
         private const val USB_CLASS_CDC = 2
         private const val USB_CLASS_CDC_DATA = 0x0A
@@ -31,7 +31,7 @@ class UsbSerialManager(private val context: Context) {
 
     fun getCdcDevices(): List<UsbDevice> {
         return usbManager.deviceList.values.filter { device ->
-            isCdcAcmDevice(device) || isEsp32C3(device)
+            isCdcAcmDevice(device) || isEspUsbSerial(device)
         }
     }
 
@@ -47,8 +47,8 @@ class UsbSerialManager(private val context: Context) {
         return false
     }
 
-    fun isEsp32C3(device: UsbDevice): Boolean {
-        return device.vendorId == ESP32C3_VID && device.productId == ESP32C3_PID
+    fun isEspUsbSerial(device: UsbDevice): Boolean {
+        return device.vendorId == ESP_USB_SERIAL_VID && device.productId == ESP_USB_SERIAL_PID
     }
 
     fun hasPermission(device: UsbDevice): Boolean {

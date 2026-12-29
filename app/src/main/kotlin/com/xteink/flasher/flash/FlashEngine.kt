@@ -3,32 +3,29 @@ package com.xteink.flasher.flash
 import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbDeviceConnection
 import com.xteink.flasher.esp.EspBootloader
-import com.xteink.flasher.esp.EspCommand
 import com.xteink.flasher.esp.EspCommandExecutor
 import com.xteink.flasher.esp.EspFlashReader
 import com.xteink.flasher.esp.EspFlashWriter
-import com.xteink.flasher.esp.EspStubLoader
 import com.xteink.flasher.usb.CdcAcmDevice
-import com.xteink.flasher.util.Hex
 import com.xteink.flasher.util.Logger
 import java.security.MessageDigest
 
 /**
- * Orchestrates all flash operations for Xteink X4 (ESP32-C3).
+ * Orchestrates all flash operations for Xteink X3/X4 family (ESP32-C3/S3).
  * Provides 6 modes: app-only flash, full flash, slot switch, OTA status, backup, restore.
  */
 class FlashEngine(
     private val device: CdcAcmDevice,
     private val logger: Logger,
-    private val baudRate: Int = 460800
+    private val baudRate: Int = 460800,
+    private val profile: FlashProfile = FlashProfile.X4
 ) {
     private val executor = EspCommandExecutor(device)
     private val bootloader = EspBootloader(executor)
     private val flashWriter = EspFlashWriter(executor)
     private val flashReader = EspFlashReader(executor)
 
-    private var cancelled = false
-    private var stubActive = false
+    @Volatile private var cancelled = false
 
     /**
      * Handler called after enterBootloader() to reconnect the USB device.
@@ -37,7 +34,7 @@ class FlashEngine(
      * This handler must find the re-enumerated device, open a new connection,
      * and return the pair (UsbDevice, UsbDeviceConnection), or null on failure.
      */
-    var reconnectHandler: (() -> Pair<UsbDevice, UsbDeviceConnection>?)? = null
+    var reconnectHandler: ((CdcAcmDevice.DeviceInfo) -> Pair<UsbDevice, UsbDeviceConnection>?)? = null
 
     fun cancel() {
         cancelled = true
@@ -62,6 +59,7 @@ class FlashEngine(
 
         // Enter bootloader programmatically via DTR/RTS (no button press needed)
         logger.info("Entering bootloader via DTR/RTS...")
+        val previousDevice = device.getDeviceInfo()
         device.enterBootloader()
 
         // After enterBootloader(), the ESP32-C3 resets and re-enumerates on USB.
@@ -72,7 +70,7 @@ class FlashEngine(
             logger.info("Waiting for device to re-enumerate on USB...")
             device.closeConnection()
 
-            val result = handler()
+            val result = handler(previousDevice)
             if (result == null) {
                 throw FlashException(
                     "Device did not re-enumerate after bootloader entry. " +
@@ -106,38 +104,18 @@ class FlashEngine(
         }
 
         val chipProbe = bootloader.readChipMagic()
-        logger.ok(
-            "Chip: ${FlashConfig.CHIP_NAME} " +
-                "(USB Serial/JTAG, probe=0x${chipProbe.toString(16).uppercase()})"
-        )
-
-        stubActive = false
+        val detected = EspChip.fromMagic(chipProbe)
+            ?: throw FlashException("Unsupported chip probe: 0x${chipProbe.toString(16)}")
+        if (detected != profile.chip) {
+            throw FlashException("Detected ${detected.displayName}, selected ${profile.title} requires ${profile.chip.displayName}")
+        }
+        logger.ok("Detected ${detected.displayName}; selected model: ${profile.title}")
         flashWriter.blockSize = EspFlashWriter.ROM_BLOCK_SIZE
-        if (FlashConfig.USE_EXPERIMENTAL_STUB) {
-            try {
-                logger.info("Uploading flasher stub...")
-                EspStubLoader(executor).load()
-                flashWriter.blockSize = EspFlashWriter.STUB_BLOCK_SIZE
-                stubActive = true
-                logger.ok("Flasher stub running (block size ${flashWriter.blockSize} bytes)")
-            } catch (e: Exception) {
-                logger.warn("Flasher stub unavailable, using ROM writer: ${e.message}")
-            }
-        } else {
-            logger.info("Using ROM flash writer")
-        }
-
         progress(FlashProgress.Preparing)
-        if (stubActive) {
-            logger.ok("Using flasher stub flash driver")
-        } else {
-            logger.info("Attaching SPI flash...")
-            bootloader.spiAttach()
-            logger.ok("SPI flash attached")
+        bootloader.spiAttach()
+        bootloader.spiSetParams16MB()
+        logger.ok("Flash params: 16 MiB")
 
-            bootloader.spiSetParams16MB()
-            logger.ok("Flash params: 16 MB")
-        }
     }
 
     /**
@@ -151,15 +129,12 @@ class FlashEngine(
         cancelled = false
         require(slot == 0 || slot == 1) { "Slot must be 0 or 1" }
 
-        if (appData.size > FlashConfig.APP_SLOT_SIZE) {
-            throw FlashException(
-                "App binary too large: ${appData.size} bytes (limit: ${FlashConfig.APP_SLOT_SIZE})"
-            )
-        }
+        FirmwareValidation.image(appData, profile, profile.appSlotSize, "Application")
 
         connect(progress)
 
-        val addr = FlashConfig.slotAddress(slot)
+        validateConnectedLayout()
+        val addr = profile.slotAddress(slot)
         logger.info("Writing app to slot $slot (0x${addr.toString(16).uppercase()})...")
         checkCancelled()
 
@@ -190,11 +165,9 @@ class FlashEngine(
         cancelled = false
         require(activeSlot == 0 || activeSlot == 1) { "Slot must be 0 or 1" }
 
-        if (appData.size > FlashConfig.APP_SLOT_SIZE) {
-            throw FlashException(
-                "App binary too large: ${appData.size} bytes (limit: ${FlashConfig.APP_SLOT_SIZE})"
-            )
-        }
+        FirmwareValidation.image(appData, profile, profile.appSlotSize, "Application")
+        FirmwareValidation.image(bootloaderData, profile, FlashConfig.PARTITIONS_ADDR, "Bootloader")
+        FirmwareValidation.partitionTable(partitionsData, profile)
 
         connect(progress)
 
@@ -225,7 +198,7 @@ class FlashEngine(
         // Write same app to slot 1
         logger.info("Writing app to slot 1...")
         checkCancelled()
-        flashWriter.writeFlash(FlashConfig.APP1_ADDR, appData) { w, t ->
+        flashWriter.writeFlash(profile.app1Address, appData) { w, t ->
             progress(FlashProgress.Writing("app1", w, t))
         }
         logger.ok("App written to slot 1")
@@ -245,6 +218,8 @@ class FlashEngine(
         require(slot == 0 || slot == 1) { "Slot must be 0 or 1" }
 
         connect(progress)
+        validateConnectedLayout()
+        FirmwareValidation.image(flashReader.readFlash(profile.slotAddress(slot), 24), profile, profile.appSlotSize, "Selected OTA slot")
         writeOtadata(slot, progress)
         resetAfterOperation()
 
@@ -259,12 +234,13 @@ class FlashEngine(
         cancelled = false
         connect(progress)
 
+        validateConnectedLayout()
         logger.info("Reading otadata from 0x${FlashConfig.OTADATA_ADDR.toString(16).uppercase()}...")
         checkCancelled()
 
         val otadata = flashReader.readFlash(
             FlashConfig.OTADATA_ADDR,
-            OtadataBuilder.ENTRY_SIZE
+            FlashConfig.OTADATA_SIZE
         ) { read, total ->
             progress(FlashProgress.Reading(read, total))
         }
@@ -278,8 +254,12 @@ class FlashEngine(
             logger.info("CRC: 0x${status.storedCrc.toString(16).uppercase().padStart(8, '0')} " +
                 "(expected 0x${status.expectedCrc.toString(16).uppercase().padStart(8, '0')}) " +
                 if (status.crcValid) "[OK]" else "[MISMATCH]")
-            logger.info("Active slot: ${status.activeSlot} (app${status.activeSlot})")
-            logger.info("Address: 0x${FlashConfig.slotAddress(status.activeSlot).toString(16).uppercase()}")
+            if (status.activeSlot in 0..1) {
+                logger.info("Active slot: ${status.activeSlot} (app${status.activeSlot})")
+                logger.info("Address: 0x${profile.slotAddress(status.activeSlot).toString(16).uppercase()}")
+            } else {
+                logger.warn("No valid OTA selection entry")
+            }
         }
 
         return status
@@ -317,9 +297,7 @@ class FlashEngine(
     fun restoreFlash(backupData: ByteArray, progress: (FlashProgress) -> Unit) {
         cancelled = false
 
-        if (backupData.size != FlashConfig.FLASH_SIZE) {
-            logger.warn("Backup size ${backupData.size} != expected ${FlashConfig.FLASH_SIZE}")
-        }
+        FirmwareValidation.fullImage(backupData, profile)
 
         connect(progress)
 
@@ -340,6 +318,11 @@ class FlashEngine(
     /**
      * Write otadata for a specific slot.
      */
+    private fun validateConnectedLayout() {
+        checkCancelled()
+        FirmwareValidation.partitionTable(flashReader.readFlash(FlashConfig.PARTITIONS_ADDR, 0x1000), profile)
+    }
+
     private fun writeOtadata(slot: Int, progress: (FlashProgress) -> Unit) {
         checkCancelled()
 

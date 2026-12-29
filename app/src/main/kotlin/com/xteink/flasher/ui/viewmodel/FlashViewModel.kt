@@ -6,6 +6,7 @@ import android.hardware.usb.UsbDeviceConnection
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.xteink.flasher.flash.FlashProfile
 import com.xteink.flasher.flash.FlashEngine
 import com.xteink.flasher.flash.FlashProgress
 import com.xteink.flasher.flash.OtadataBuilder
@@ -21,6 +22,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 data class FlashUiState(
+    val profile: FlashProfile = FlashProfile.X4,
     val appFileUri: Uri? = null,
     val appFileName: String? = null,
     val appFileSize: Long = 0,
@@ -56,9 +58,10 @@ class FlashViewModel(private val application: Application) : AndroidViewModel(ap
     private val usbManager = UsbSerialManager(application)
     private var engine: FlashEngine? = null
 
-    fun setCdcDevice(device: CdcAcmDevice, baudRate: Int) {
-        val eng = FlashEngine(device, logger, baudRate)
-        eng.reconnectHandler = { waitForReenumeration() }
+    fun setCdcDevice(device: CdcAcmDevice, baudRate: Int, profile: FlashProfile) {
+        _uiState.value = FlashUiState(profile = profile)
+        val eng = FlashEngine(device, logger, baudRate, profile)
+        eng.reconnectHandler = { previous -> waitForReenumeration(previous) }
         engine = eng
     }
 
@@ -67,7 +70,7 @@ class FlashViewModel(private val application: Application) : AndroidViewModel(ap
      * Polls UsbManager for up to 5 seconds looking for a device with matching VID:PID.
      * Returns the new (UsbDevice, UsbDeviceConnection) pair, or null on timeout.
      */
-    private fun waitForReenumeration(): Pair<UsbDevice, UsbDeviceConnection>? {
+    private fun waitForReenumeration(previous: CdcAcmDevice.DeviceInfo): Pair<UsbDevice, UsbDeviceConnection>? {
         val maxWaitMs = 5000L
         val pollIntervalMs = 200L
         val deadline = System.currentTimeMillis() + maxWaitMs
@@ -76,9 +79,14 @@ class FlashViewModel(private val application: Application) : AndroidViewModel(ap
         Thread.sleep(300)
 
         while (System.currentTimeMillis() < deadline) {
-            val devices = usbManager.getCdcDevices()
+            val devices = usbManager.getCdcDevices().filter { it.vendorId == previous.vendorId && it.productId == previous.productId }
+            // VID/PID are shared across C3/S3. Never choose arbitrarily among multiple devices.
+            if (devices.size > 1) {
+                logger.error("Multiple matching USB devices; disconnect all other readers")
+                return null
+            }
             for (dev in devices) {
-                if (usbManager.isEsp32C3(dev)) {
+                if (devices.size == 1) {
                     // Found the re-enumerated device
                     if (!usbManager.hasPermission(dev)) {
                         // Permission may be auto-granted for previously permitted devices
@@ -90,6 +98,11 @@ class FlashViewModel(private val application: Application) : AndroidViewModel(ap
                         }
                     }
 
+                    val serial = try { dev.serialNumber } catch (_: Exception) { null }
+                    if (previous.serialNumber != null && serial != previous.serialNumber) {
+                        logger.error("USB serial changed; reconnect manually")
+                        return null
+                    }
                     val connection: UsbDeviceConnection? = usbManager.openDevice(dev)
                     if (connection != null) {
                         logger.ok("Re-enumerated device found: ${dev.deviceName}")

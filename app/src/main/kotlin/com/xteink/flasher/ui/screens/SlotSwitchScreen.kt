@@ -50,6 +50,7 @@ fun SlotSwitchScreen(
             }
 
             SlotSelector(
+                profile = state.profile,
                 selectedSlot = state.selectedSlot,
                 onSlotSelected = { viewModel.setSlot(it) },
                 enabled = !state.isFlashing

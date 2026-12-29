@@ -51,10 +51,10 @@ fun FlashScreen(
             )
 
             state.appFileUri?.let {
-                val sizeOk = state.appFileSize <= 0x640000L
+                val sizeOk = state.appFileSize in 24L..state.profile.appSlotSize.toLong()
                 Text(
                     "Size: ${FileUtils.formatSize(state.appFileSize)} " +
-                        if (sizeOk) "✓" else "✗ Too large (limit: 6.25 MB)",
+                        if (sizeOk) "✓" else "✗ Invalid size (limit: ${FileUtils.formatSize(state.profile.appSlotSize.toLong())})",
                     style = MaterialTheme.typography.bodySmall,
                     color = if (sizeOk) MaterialTheme.colorScheme.primary
                            else MaterialTheme.colorScheme.error
@@ -84,6 +84,7 @@ fun FlashScreen(
             // Slot selector
             HorizontalDivider()
             SlotSelector(
+                profile = state.profile,
                 selectedSlot = state.selectedSlot,
                 onSlotSelected = { viewModel.setSlot(it) },
                 enabled = !state.isFlashing
@@ -106,7 +107,7 @@ fun FlashScreen(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                val canFlash = state.appFileUri != null && !state.isFlashing &&
+                val canFlash = state.appFileUri != null && state.appFileSize in 24L..state.profile.appSlotSize.toLong() && !state.isFlashing &&
                     (!isFullMode || (state.bootloaderUri != null && state.partitionsUri != null))
 
                 Button(

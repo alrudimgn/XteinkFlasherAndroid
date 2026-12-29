@@ -74,7 +74,7 @@ class EspFlashWriter(private val executor: EspCommandExecutor) {
         try {
             val response = executor.executeCommand(
                 EspCommand.CMD_FLASH_END,
-                EspCommand.buildFlashEndPayload(execute, 0)
+                EspCommand.buildFlashEndPayload(execute)
             )
             if (!response.success && !reboot) {
                 throw EspCommandExecutor.EspException("FLASH_END failed: error ${response.errorCode}")

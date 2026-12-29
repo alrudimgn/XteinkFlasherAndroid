@@ -38,6 +38,14 @@ object OtadataBuilder {
     fun parse(data: ByteArray): OtaStatus {
         require(data.size >= 32) { "Otadata must be at least 32 bytes" }
 
+        val first = parseEntry(data)
+        if (data.size < 0x1000 + ENTRY_SIZE) return first
+        val second = parseEntry(data.copyOfRange(0x1000, 0x1000 + ENTRY_SIZE))
+        return listOf(first, second).filter { it.activeSlot in 0..1 }.maxByOrNull { it.otaSeq }
+            ?: if (!first.isErased) first else second
+    }
+
+    private fun parseEntry(data: ByteArray): OtaStatus {
         val otaSeq = readUInt32(data, 0)
         val storedCrc = readUInt32(data, 28)
 
@@ -53,12 +61,14 @@ object OtadataBuilder {
         }
 
         val expectedCrc = computeSeqCrc(otaSeq)
+        val otaState = readUInt32(data, 24)
+        val valid = otaSeq != 0L && storedCrc == expectedCrc && otaState != 3L && otaState != 4L
         return OtaStatus(
             otaSeq = otaSeq,
             storedCrc = storedCrc,
             expectedCrc = expectedCrc,
             crcValid = storedCrc == expectedCrc,
-            activeSlot = ((otaSeq - 1L) % 2L).toInt(),
+            activeSlot = if (valid) ((otaSeq - 1L) % 2L).toInt() else -1,
             isErased = false
         )
     }

@@ -34,7 +34,6 @@ object EspCommand {
 
     // Chip detection register
     const val CHIP_DETECT_MAGIC_REG: Int = 0x40001000.toInt()
-    const val ESP32C3_MAGIC: Long = 0x1B170A0FL
 
     // Direction bytes
     const val DIR_REQUEST: Byte = 0x00
@@ -114,6 +113,7 @@ object EspCommand {
             val size = buf.short.toInt() and 0xFFFF
             val value = buf.int.toLong() and 0xFFFFFFFFL
 
+            if (direction != DIR_RESPONSE || size != data.size - 8) return null
             val payload = if (data.size > 8) data.copyOfRange(8, data.size) else ByteArray(0)
 
             // Status is the first two bytes after the expected response data.
@@ -164,11 +164,10 @@ object EspCommand {
         return buf.array()
     }
 
-    fun buildFlashEndPayload(execute: Int, entryPoint: Int = 0): ByteArray {
-        val buf = ByteBuffer.allocate(8)
+    fun buildFlashEndPayload(execute: Int): ByteArray {
+        val buf = ByteBuffer.allocate(4)
         buf.order(ByteOrder.LITTLE_ENDIAN)
         buf.putInt(execute)
-        buf.putInt(entryPoint)
         return buf.array()
     }
 

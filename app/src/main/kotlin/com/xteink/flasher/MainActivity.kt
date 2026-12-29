@@ -43,9 +43,9 @@ class MainActivity : ComponentActivity() {
                 val flashState by flashViewModel.uiState.collectAsState()
 
                 // When device is connected, pass CdcDevice to flash viewmodel
-                LaunchedEffect(connState.cdcDevice, connState.baudRate) {
+                LaunchedEffect(connState.cdcDevice, connState.baudRate, connState.profile) {
                     connState.cdcDevice?.let { device ->
-                        flashViewModel.setCdcDevice(device, connState.baudRate)
+                        connState.profile?.let { flashViewModel.setCdcDevice(device, connState.baudRate, it) }
                     }
                 }
 
@@ -65,7 +65,7 @@ class MainActivity : ComponentActivity() {
 
                     composable("home") {
                         HomeScreen(
-                            chipInfo = connState.chipInfo,
+                            chipInfo = connState.profile?.let { "${it.title} (selected; chip verified before operation)" },
                             isDarkTheme = isDarkTheme,
                             onToggleTheme = toggleTheme,
                             onNavigate = { route -> navController.navigate(route) },

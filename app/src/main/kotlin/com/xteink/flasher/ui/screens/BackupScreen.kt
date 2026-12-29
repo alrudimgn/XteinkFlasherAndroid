@@ -74,7 +74,7 @@ fun BackupScreen(
                 val timestamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
                 FileSaveButton(
                     label = "Choose backup location",
-                    suggestedName = "x4_backup_$timestamp.bin",
+                    suggestedName = "${state.profile.name.lowercase()}_backup_$timestamp.bin",
                     onFileCreated = { viewModel.setBackupUri(it) },
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -133,7 +133,7 @@ fun BackupScreen(
                 Button(
                     onClick = { showConfirm = true },
                     modifier = Modifier.fillMaxWidth(),
-                    enabled = state.restoreUri != null && !state.isFlashing
+                    enabled = state.restoreUri != null && state.restoreFileSize == 16777216L && !state.isFlashing
                 ) {
                     Text("Restore Flash")
                 }

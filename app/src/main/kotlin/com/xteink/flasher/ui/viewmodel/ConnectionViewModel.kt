@@ -4,6 +4,7 @@ import android.app.Application
 import android.hardware.usb.UsbDevice
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.xteink.flasher.flash.FlashProfile
 import com.xteink.flasher.usb.CdcAcmDevice
 import com.xteink.flasher.usb.UsbDeviceWatcher
 import com.xteink.flasher.usb.UsbSerialManager
@@ -17,6 +18,7 @@ data class ConnectionState(
     val selectedDevice: UsbDevice? = null,
     val cdcDevice: CdcAcmDevice? = null,
     val baudRate: Int = 460800,
+    val profile: FlashProfile? = null,
     val isConnected: Boolean = false,
     val chipInfo: String? = null,
     val error: String? = null,
@@ -48,6 +50,10 @@ class ConnectionViewModel(application: Application) : AndroidViewModel(applicati
         )
     }
 
+    fun selectProfile(profile: FlashProfile) {
+        if (!_state.value.isConnected) _state.value = _state.value.copy(profile = profile)
+    }
+
     fun setBaudRate(baudRate: Int) {
         _state.value = _state.value.copy(baudRate = baudRate)
     }
@@ -72,6 +78,10 @@ class ConnectionViewModel(application: Application) : AndroidViewModel(applicati
 
     fun openDevice() {
         val device = _state.value.selectedDevice ?: return
+        if (_state.value.profile == null) {
+            _state.value = _state.value.copy(error = "Select your exact Xteink model first")
+            return
+        }
         if (!usbManager.hasPermission(device)) {
             _state.value = _state.value.copy(error = "No USB permission")
             return
@@ -109,6 +119,7 @@ class ConnectionViewModel(application: Application) : AndroidViewModel(applicati
         _state.value = ConnectionState(
             devices = _state.value.devices,
             baudRate = _state.value.baudRate,
+            profile = _state.value.profile,
             statusText = "Disconnected"
         )
     }

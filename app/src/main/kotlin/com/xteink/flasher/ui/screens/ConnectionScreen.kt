@@ -14,6 +14,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import com.xteink.flasher.flash.FlashProfile
 import com.xteink.flasher.ui.viewmodel.ConnectionState
 import com.xteink.flasher.ui.viewmodel.ConnectionViewModel
 
@@ -31,7 +32,7 @@ fun ConnectionScreen(
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("Xteink X4 Flasher") },
+                title = { Text("Xteink Flasher") },
                 actions = {
                     IconButton(onClick = onToggleTheme) {
                         Icon(
@@ -75,12 +76,43 @@ fun ConnectionScreen(
                 )
             ) {
                 Text(
-                    text = "1. Connect Xteink X4 via USB-C OTG\n" +
-                           "2. Select device and tap Connect\n" +
-                           "3. Bootloader entry is automatic (no buttons)",
+                    text = "1. Connect your Xteink reader via USB-C OTG\n" +
+                           "2. Select exact model and USB device\n" +
+                           "3. Chip is verified before flashing",
                     modifier = Modifier.padding(16.dp),
                     style = MaterialTheme.typography.bodyMedium
                 )
+            }
+
+            var modelExpanded by remember { mutableStateOf(false) }
+            ExposedDropdownMenuBox(
+                expanded = modelExpanded,
+                onExpandedChange = { if (!state.isConnected) modelExpanded = !modelExpanded }
+            ) {
+                OutlinedTextField(
+                    value = state.profile?.title ?: "",
+                    onValueChange = {},
+                    readOnly = true,
+                    enabled = !state.isConnected,
+                    label = { Text("Reader model") },
+                    trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = modelExpanded) },
+                    modifier = Modifier.menuAnchor(MenuAnchorType.PrimaryNotEditable).fillMaxWidth()
+                )
+                ExposedDropdownMenu(expanded = modelExpanded, onDismissRequest = { modelExpanded = false }) {
+                    FlashProfile.entries.forEach { profile ->
+                        DropdownMenuItem(
+                            text = { Text("${profile.title} — ${profile.chip.displayName}") },
+                            onClick = {
+                                viewModel.selectProfile(profile)
+                                modelExpanded = false
+                            }
+                        )
+                    }
+                }
+            }
+            if (state.profile?.chip == com.xteink.flasher.flash.EspChip.S3) {
+                Text("Classic and Pro share a chip and partition layout. Confirm the exact model and firmware manually.",
+                    style = MaterialTheme.typography.bodySmall)
             }
 
             var baudExpanded by remember { mutableStateOf(false) }
@@ -178,7 +210,7 @@ fun ConnectionScreen(
                         }
                     },
                     modifier = Modifier.weight(1f),
-                    enabled = state.selectedDevice != null && !state.isConnected
+                    enabled = state.selectedDevice != null && state.profile != null && !state.isConnected
                 ) {
                     Text("Connect")
                 }
