@@ -77,29 +77,36 @@ fun ConnectionScreen(
             ) {
                 Text(
                     text = "1. Connect your Xteink reader via USB-C OTG\n" +
-                           "2. Select exact model and USB device\n" +
-                           "3. Chip is verified before flashing",
+                           "2. Select USB device (auto detect or manual model)\n" +
+                           "3. Connect enters ROM bootloader (read-only identification)",
                     modifier = Modifier.padding(16.dp),
                     style = MaterialTheme.typography.bodyMedium
                 )
             }
 
+            val canChooseModel = !state.isProbing && (!state.isConnected || state.detectedProfile == null)
             var modelExpanded by remember { mutableStateOf(false) }
             ExposedDropdownMenuBox(
                 expanded = modelExpanded,
-                onExpandedChange = { if (!state.isConnected) modelExpanded = !modelExpanded }
+                onExpandedChange = { if (canChooseModel) modelExpanded = !modelExpanded }
             ) {
                 OutlinedTextField(
-                    value = state.profile?.title ?: "",
+                    value = state.profile?.title ?: "Auto detect",
                     onValueChange = {},
                     readOnly = true,
-                    enabled = !state.isConnected,
+                    enabled = canChooseModel,
                     label = { Text("Reader model") },
                     trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = modelExpanded) },
                     modifier = Modifier.menuAnchor(MenuAnchorType.PrimaryNotEditable).fillMaxWidth()
                 )
                 ExposedDropdownMenu(expanded = modelExpanded, onDismissRequest = { modelExpanded = false }) {
-                    FlashProfile.entries.forEach { profile ->
+                    if (!state.isConnected) {
+                        DropdownMenuItem(text = { Text("Auto detect") }, onClick = {
+                            viewModel.selectProfile(null)
+                            modelExpanded = false
+                        })
+                    }
+                    FlashProfile.entries.filter { state.detectedChip == null || it.chip == state.detectedChip }.forEach { profile ->
                         DropdownMenuItem(
                             text = { Text("${profile.title} — ${profile.chip.displayName}") },
                             onClick = {
@@ -111,19 +118,20 @@ fun ConnectionScreen(
                 }
             }
             if (state.profile?.chip == com.xteink.flasher.flash.EspChip.S3) {
-                Text("Classic and Pro share a chip and partition layout. Confirm the exact model and firmware manually.",
+                Text("Confirm firmware is for the exact reader model; auto detection uses observed factory prefixes.",
                     style = MaterialTheme.typography.bodySmall)
             }
 
             var baudExpanded by remember { mutableStateOf(false) }
             ExposedDropdownMenuBox(
                 expanded = baudExpanded,
-                onExpandedChange = { baudExpanded = !baudExpanded }
+                onExpandedChange = { if (!state.isConnected && !state.isProbing) baudExpanded = !baudExpanded }
             ) {
                 OutlinedTextField(
                     value = state.baudRate.toString(),
                     onValueChange = {},
                     readOnly = true,
+                    enabled = !state.isConnected && !state.isProbing,
                     label = { Text("Baud rate") },
                     trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = baudExpanded) },
                     modifier = Modifier
@@ -198,7 +206,7 @@ fun ConnectionScreen(
                 OutlinedButton(
                     onClick = { viewModel.requestPermission() },
                     modifier = Modifier.weight(1f),
-                    enabled = state.selectedDevice != null && !state.isConnected
+                    enabled = state.selectedDevice != null && !state.isConnected && !state.isProbing
                 ) {
                     Text("Grant Permission")
                 }
@@ -210,9 +218,9 @@ fun ConnectionScreen(
                         }
                     },
                     modifier = Modifier.weight(1f),
-                    enabled = state.selectedDevice != null && state.profile != null && !state.isConnected
+                    enabled = state.selectedDevice != null && !state.isConnected && !state.isProbing
                 ) {
-                    Text("Connect")
+                    Text(if (state.isProbing) "Identifying..." else "Connect")
                 }
             }
 
@@ -223,6 +231,7 @@ fun ConnectionScreen(
                 ) {
                     Button(
                         onClick = onConnected,
+                        enabled = state.profile != null,
                         modifier = Modifier.weight(1f)
                     ) {
                         Text("Continue to Flasher")

@@ -114,6 +114,31 @@ class UsbSerialManager(private val context: Context) {
         }
     }
 
+    /** Refuse ambiguous reconnections rather than attaching to a different reader. */
+    fun waitForReenumeration(previous: CdcAcmDevice.DeviceInfo): Pair<UsbDevice, UsbDeviceConnection>? {
+        val deadline = System.currentTimeMillis() + 5000L
+        Thread.sleep(300)
+        val permissionRequested = mutableSetOf<String>()
+        while (System.currentTimeMillis() < deadline) {
+            val candidates = getCdcDevices().filter {
+                it.vendorId == previous.vendorId && it.productId == previous.productId
+            }
+            if (candidates.size > 1) return null
+            val candidate = candidates.singleOrNull()
+            if (candidate != null) {
+                if (!hasPermission(candidate)) {
+                    if (permissionRequested.add(candidate.deviceName)) requestPermission(candidate)
+                } else {
+                    val serial = try { candidate.serialNumber } catch (_: Exception) { null }
+                    if (previous.serialNumber != null && serial != previous.serialNumber) return null
+                    openDevice(candidate)?.let { return candidate to it }
+                }
+            }
+            Thread.sleep(200)
+        }
+        return null
+    }
+
     fun openDevice(device: UsbDevice): UsbDeviceConnection? {
         return usbManager.openDevice(device)
     }

@@ -47,7 +47,13 @@ class FlashEngine(
     /**
      * Connect to the device: enter bootloader, sync, SPI attach, set params.
      */
-    fun connect(progress: (FlashProgress) -> Unit) {
+    private fun connectRom(progress: (FlashProgress) -> Unit): EspChip {
+        // Identification may have already left this exact USB connection in the ROM.
+        if (device.isOpen() && device.romSessionReady) {
+            val chip = EspChip.fromMagic(bootloader.readChipMagic())
+                ?: throw FlashException("Unsupported chip in existing ROM session")
+            return chip
+        }
         progress(FlashProgress.Connecting)
         logger.info("Connecting to USB device...")
 
@@ -106,10 +112,38 @@ class FlashEngine(
         val chipProbe = bootloader.readChipMagic()
         val detected = EspChip.fromMagic(chipProbe)
             ?: throw FlashException("Unsupported chip probe: 0x${chipProbe.toString(16)}")
-        if (detected != profile.chip) {
-            throw FlashException("Detected ${detected.displayName}, selected ${profile.title} requires ${profile.chip.displayName}")
+        device.romSessionReady = true
+        return detected
+    }
+
+    /** Read-only ROM probe. No flash attach, erase, write or GPIO reconfiguration. */
+    fun identify(progress: (FlashProgress) -> Unit): ModelDetection.Result {
+        val chip = connectRom(progress)
+        val prefix = if (chip == EspChip.S3) {
+            try {
+                ModelDetection.decodeS3Prefix(
+                    bootloader.readRegister(ModelDetection.S3_USER_WORD0),
+                    bootloader.readRegister(ModelDetection.S3_USER_WORD1)
+                )
+            } catch (_: Exception) {
+                logger.warn("Factory model prefix unavailable")
+                null
+            }
+        } else null
+        return ModelDetection.classify(chip, prefix)
+    }
+
+    fun connect(progress: (FlashProgress) -> Unit) {
+        val result = identify(progress)
+        // A probe session can be reused once; subsequent operations re-enter the ROM.
+        device.romSessionReady = false
+        if (result.chip != profile.chip) {
+            throw FlashException("Detected ${result.chip.displayName}, selected ${profile.title} requires ${profile.chip.displayName}")
         }
-        logger.ok("Detected ${detected.displayName}; selected model: ${profile.title}")
+        if (result.profile != null && result.profile != profile) {
+            throw FlashException("Factory prefix suggests ${result.profile.title}; selected ${profile.title}. Disconnect and review the model.")
+        }
+        logger.ok("Detected ${result.chip.displayName}; selected model: ${profile.title}")
         flashWriter.blockSize = EspFlashWriter.ROM_BLOCK_SIZE
         progress(FlashProgress.Preparing)
         bootloader.spiAttach()
@@ -344,6 +378,7 @@ class FlashEngine(
     }
 
     private fun resetAfterOperation() {
+        device.romSessionReady = false
         logger.info("Rebooting device...")
         flashWriter.flashEnd(reboot = true)
         try {

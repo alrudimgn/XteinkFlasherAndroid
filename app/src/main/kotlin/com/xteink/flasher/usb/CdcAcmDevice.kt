@@ -28,6 +28,9 @@ class CdcAcmDevice(
     private var bulkInEndpoint: UsbEndpoint? = null
     private var bulkOutEndpoint: UsbEndpoint? = null
     private var claimed = false
+    // State is scoped to the currently claimed connection; ROM chip is re-read before every write.
+    var romSessionReady = false
+        internal set
     private var mDtr = false
     private var mRts = false
 
@@ -172,6 +175,7 @@ class CdcAcmDevice(
      * DTR/RTS are physically wired to GPIO9 and EN.
      */
     fun enterBootloader() {
+        romSessionReady = false
         setDtrRts(dtr = false, rts = false)
         Thread.sleep(100)
         setDtrRts(dtr = true, rts = false)
@@ -188,6 +192,7 @@ class CdcAcmDevice(
      * Reset the device via RTS line (without entering bootloader).
      */
     fun resetDevice() {
+        romSessionReady = false
         setDtrRts(dtr = false, rts = true)
         Thread.sleep(500)
         setDtrRts(dtr = false, rts = false)
@@ -198,6 +203,7 @@ class CdcAcmDevice(
      * Call this before USB re-enumeration (e.g., after enterBootloader triggers a reset).
      */
     fun closeConnection() {
+        romSessionReady = false
         if (claimed) {
             try { dataInterface?.let { connection.releaseInterface(it) } } catch (_: Exception) {}
             claimed = false
@@ -215,6 +221,7 @@ class CdcAcmDevice(
      * @return true if reconnection succeeded
      */
     fun reconnect(newDevice: UsbDevice, newConnection: UsbDeviceConnection): Boolean {
+        romSessionReady = false
         device = newDevice
         connection = newConnection
         mDtr = false
@@ -223,6 +230,7 @@ class CdcAcmDevice(
     }
 
     fun close() {
+        romSessionReady = false
         if (claimed) {
             dataInterface?.let { connection.releaseInterface(it) }
             claimed = false

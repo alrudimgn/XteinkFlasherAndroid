@@ -1,6 +1,6 @@
 # ESP32-S3 support (1.1.0 development)
  
-Select the exact reader model before connecting. The ROM probe detects the chip before any flash write. Classic and Pro share USB identity, ESP32-S3 and identical partition geometry, so model and firmware matching remain a manual responsibility.
+Auto detect reads the ROM chip and observed factory serial prefix from the S3 eFuse shadow registers. Unknown prefixes require manual selection; verify firmware compatibility in all cases. See [automatic identification](AUTO-DETECTION.md). Classic and Pro share USB identity, ESP32-S3 and identical partition geometry.
 
 | Model | Chip | app0 | app1 | Slot size |
 | --- | --- | --- | --- | --- |
