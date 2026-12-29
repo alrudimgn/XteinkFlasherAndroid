@@ -18,7 +18,7 @@ class FirmwareValidationTest {
             .bufferedReader().use { it.readLines() }.filter { it.isNotBlank() && !it.startsWith("#") }
         val table = ByteArray(0x1000) { 0xFF.toByte() }
         val buf = ByteBuffer.wrap(table).order(ByteOrder.LITTLE_ENDIAN)
-        val subtypes = mapOf("nvs" to 2, "ota" to 0, "ota_0" to 0x10, "ota_1" to 0x11, "littlefs" to 0x83, "coredump" to 3)
+        val subtypes = mapOf("nvs" to 2, "ota" to 0, "ota_0" to 0x10, "ota_1" to 0x11, "littlefs" to 0x83, "spiffs" to 0x82, "coredump" to 3)
         lines.forEachIndexed { index, line ->
             val field = line.split(",")
             val i = index * 32
@@ -66,6 +66,15 @@ class FirmwareValidationTest {
         FirmwareValidation.partitionTable(pro, FlashProfile.X4_PRO)
         assertThrows(IllegalArgumentException::class.java) {
             FirmwareValidation.partitionTable(pro, FlashProfile.X4)
+        }
+    }
+
+    @Test fun legacyC3Table() {
+        val table = tableFromCsv("X4C3_documented-layout.csv")
+        FirmwareValidation.partitionTable(table, FlashProfile.X3)
+        FirmwareValidation.partitionTable(table, FlashProfile.X4)
+        assertThrows(IllegalArgumentException::class.java) {
+            FirmwareValidation.partitionTable(table, FlashProfile.X4_PRO)
         }
     }
 

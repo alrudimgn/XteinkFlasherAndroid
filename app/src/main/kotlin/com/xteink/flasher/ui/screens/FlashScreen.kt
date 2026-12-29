@@ -23,6 +23,7 @@ fun FlashScreen(
     isFullMode: Boolean,
     onBack: () -> Unit
 ) {
+    var confirmFlash by remember { mutableStateOf(false) }
     Scaffold(
         topBar = {
             TopAppBar(
@@ -42,6 +43,7 @@ fun FlashScreen(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
+            Text("Target: ${state.profile.title} (${state.profile.chip.displayName})", style = MaterialTheme.typography.titleSmall)
             // App binary picker
             FilePickerButton(
                 label = "Select app .bin file",
@@ -112,7 +114,7 @@ fun FlashScreen(
 
                 Button(
                     onClick = {
-                        if (isFullMode) viewModel.flashFull() else viewModel.flashAppOnly()
+                        confirmFlash = true
                     },
                     modifier = Modifier.weight(1f),
                     enabled = canFlash
@@ -138,5 +140,18 @@ fun FlashScreen(
                 onClear = { viewModel.clearLog() }
             )
         }
+    }
+    if (confirmFlash) {
+        AlertDialog(
+            onDismissRequest = { confirmFlash = false },
+            title = { Text("Confirm firmware write") },
+            text = { Text("Target: ${state.profile.title}. Confirm the firmware is intended for this exact model. " +
+                if (isFullMode) "Recovery overwrites bootloader, partition table and both OTA slots." else "Selected slot: app${state.selectedSlot}.") },
+            confirmButton = { TextButton(onClick = {
+                confirmFlash = false
+                if (isFullMode) viewModel.flashFull() else viewModel.flashAppOnly()
+            }) { Text("Flash") } },
+            dismissButton = { TextButton(onClick = { confirmFlash = false }) { Text("Cancel") } }
+        )
     }
 }
