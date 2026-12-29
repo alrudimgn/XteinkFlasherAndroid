@@ -16,6 +16,8 @@ enum class FlashProfile(val title: String, val chip: EspChip, val app1Address: I
     X4_CLASSIC("Xteink X4 Classic", EspChip.S3, 0x7F0000, 0x7E0000),
     X4_PRO("Xteink X4 Pro", EspChip.S3, 0x7F0000, 0x7E0000);
 
+    val flashSize: Int get() = FlashConfig.FLASH_SIZE
+
     fun slotAddress(slot: Int): Int = when (slot) {
         0 -> FlashConfig.APP0_ADDR
         1 -> app1Address
@@ -30,4 +32,9 @@ object FlashConfig {
     const val OTADATA_SIZE = 0x2000
     const val APP0_ADDR = 0x010000
     const val FLASH_SIZE = 0x1000000
+    const val SECTOR_SIZE = 0x1000
+
+    /** Standard capacity codes from esptool 4.8.1 (including alternate 0x3x series). */
+    fun is16MiBJedec(id: Long): Boolean = (id and 0xFFL) !in setOf(0L, 0xFFL) &&
+        ((id ushr 16) and 0xFFL) in setOf(0x18L, 0x38L)
 }

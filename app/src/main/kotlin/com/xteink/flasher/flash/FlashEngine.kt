@@ -155,7 +155,10 @@ class FlashEngine(
         logger.ok("Detected ${result.chip.displayName}; selected model: ${profile.title}")
         flashWriter.blockSize = EspFlashWriter.ROM_BLOCK_SIZE
         progress(FlashProgress.Preparing)
+        bootloader.requirePlainFlash(result.chip.imageId)
         bootloader.spiAttach()
+        val id = bootloader.readFlashId()
+        if (!FlashConfig.is16MiBJedec(id)) throw FlashException("Expected physical 16 MiB flash; JEDEC ID=0x${id.toString(16)}")
         bootloader.spiSetParams16MB()
         logger.ok("Flash params: 16 MiB")
 
@@ -319,18 +322,28 @@ class FlashEngine(
         logger.info("This may take a while at $baudRate baud")
 
         checkCancelled()
-        val data = flashReader.readFlash(0, FlashConfig.FLASH_SIZE) { read, total ->
+        val data = flashReader.readFlash(0, profile.flashSize) { read, total ->
             checkCancelled()
             progress(FlashProgress.Reading(read, total))
         }
 
-        // Compute SHA-256
+        // Compare host data with a device-calculated digest before publishing the raw backup.
+        verifyFlashBytes(data, progress)
+        try {
+            FirmwareValidation.fullImage(data, profile)
+            logger.ok("Backup structure matches ${profile.title}")
+        } catch (e: IllegalArgumentException) {
+            // Preserve a damaged reader's raw image for diagnostics, but never claim it is restorable.
+            logger.warn("Raw backup captured for recovery analysis; normal restore rejects this image: ${e.message}")
+        }
         progress(FlashProgress.Verifying)
         val sha256 = MessageDigest.getInstance("SHA-256").digest(data)
         val shaHex = sha256.joinToString("") { "%02x".format(it) }
         logger.ok("SHA-256: $shaHex")
 
-        progress(FlashProgress.Complete(true, "Backup complete: ${data.size} bytes"))
+        // Read-only operation leaves ROM connected; disconnect can reset it safely.
+        device.romSessionReady = true
+        // The ViewModel reports completion only after file storage/read-back succeeds.
         return data
     }
 
@@ -352,10 +365,22 @@ class FlashEngine(
             progress(FlashProgress.Writing("full flash", written, total))
         }
 
-        logger.ok("Flash restored")
+        // ROM FLASH_END exits the loader even with reboot=false; verify before that command.
+        verifyFlashBytes(backupData, progress)
+        logger.ok("Flash restored and verified byte-for-byte by ROM MD5")
         resetAfterOperation()
 
         progress(FlashProgress.Complete(true, "Flash restored from backup"))
+    }
+
+    private fun verifyFlashBytes(data: ByteArray, progress: (FlashProgress) -> Unit) {
+        checkCancelled()
+        progress(FlashProgress.Verifying)
+        val expected = MessageDigest.getInstance("MD5").digest(data).joinToString("") { "%02x".format(it) }
+        val actual = bootloader.flashMd5(0, data.size)
+        if (actual != expected) throw FlashException("Full flash MD5 mismatch; do not trust this image")
+        checkCancelled()
+        logger.ok("Flash MD5 matches: $actual")
     }
 
     /**

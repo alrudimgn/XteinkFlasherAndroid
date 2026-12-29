@@ -47,12 +47,62 @@ class EspBootloader(private val executor: EspCommandExecutor) {
         return response.value
     }
 
-    /** Volatile MMIO only, used by the board probe. Never call for eFuse registers. */
+    /** Volatile MMIO only, used by the GPIO and SPI ID probes. Never call for eFuse registers. */
     fun writeRegister(address: Int, value: Int, mask: Int) {
         val payload = java.nio.ByteBuffer.allocate(16).order(java.nio.ByteOrder.LITTLE_ENDIAN)
             .putInt(address).putInt(value).putInt(mask).putInt(0).array()
         val response = executor.executeCommand(EspCommand.CMD_WRITE_REG, payload, timeoutMs = 1000)
-        if (!response.success) throw BootloaderException("GPIO register write failed")
+        if (!response.success) throw BootloaderException("Volatile register write failed")
+    }
+
+    /** Refuse raw operations on locked/encrypted or secure-boot devices. */
+    fun requirePlainFlash(expectedChip: Int) {
+        val response = executor.executeCommand(EspCommand.CMD_GET_SECURITY_INFO, ByteArray(0), responseDataLength = 20)
+        if (!response.success || response.payload.size != 24)
+            throw BootloaderException("Cannot verify chip security state")
+        val data = java.nio.ByteBuffer.wrap(response.payload).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        val flags = data.getInt(0)
+        val cryptCount = response.payload[4].toInt() and 255
+        val chipId = data.getInt(12)
+        if (chipId != expectedChip || (flags and 5) != 0 || Integer.bitCount(cryptCount) % 2 != 0)
+            throw BootloaderException("Raw flash operations unsupported on secured/encrypted devices or mismatched chip")
+    }
+
+    /** Read JEDEC ID using the same read-only SPI command/register map as esptool 4.8.1 C3/S3. */
+    fun readFlashId(): Long {
+        val base = 0x60002000
+        val usr = base + 0x18
+        val usr2 = base + 0x20
+        val misoLen = base + 0x28
+        val w0 = base + 0x58
+        val saved = listOf(usr, usr2, misoLen, w0).associateWith { readRegister(it).toInt() }
+        val commandBit = 1 shl 18
+        try {
+            writeRegister(misoLen, 23, -1)
+            writeRegister(usr, (1 shl 31) or (1 shl 28), -1)
+            writeRegister(usr2, (7 shl 28) or 0x9F, -1)
+            writeRegister(w0, 0, -1)
+            writeRegister(base, commandBit, -1)
+            repeat(10) {
+                if ((readRegister(base) and commandBit.toLong()) == 0L)
+                    return readRegister(w0) and 0xFFFFFFL
+            }
+            throw BootloaderException("JEDEC read timed out")
+        } finally {
+            // A restore failure aborts connection rather than writing with changed SPI registers.
+            saved.forEach { (address, value) -> writeRegister(address, value, -1) }
+        }
+    }
+
+    /** ROM returns 32 ASCII hex characters plus four status/reserved bytes. */
+    fun flashMd5(address: Int, size: Int): String {
+        val response = executor.executeCommand(EspCommand.CMD_SPI_FLASH_MD5,
+            EspCommand.buildFlashMd5Payload(address, size),
+            timeoutMs = 180_000, responseDataLength = 32)
+        if (!response.success || response.payload.size != 36) throw BootloaderException("Flash MD5 failed")
+        val digest = String(response.payload.copyOfRange(0, 32), Charsets.US_ASCII)
+        if (!digest.matches(Regex("[0-9a-fA-F]{32}"))) throw BootloaderException("Invalid flash MD5")
+        return digest.lowercase(java.util.Locale.ROOT)
     }
 
     /**

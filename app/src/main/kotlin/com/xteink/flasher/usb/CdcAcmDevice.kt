@@ -58,20 +58,18 @@ class CdcAcmDevice(
         // Find CDC ACM control interface (for DTR/RTS control transfers)
         for (i in 0 until device.interfaceCount) {
             val iface = device.getInterface(i)
-            if (iface.interfaceClass == USB_CLASS_CDC_CONTROL) {
+            if (iface.interfaceClass == USB_CLASS_CDC_CONTROL && iface.interfaceSubclass == 2) {
                 controlInterface = iface
                 controlIndex = iface.id
                 break
             }
         }
 
-        // Find CDC ACM data interface (for bulk transfers)
+        if (controlInterface == null) return false
+        // Find CDC ACM data interface (never claim the vendor-specific JTAG interface)
         for (i in 0 until device.interfaceCount) {
             val iface = device.getInterface(i)
-            if (iface.interfaceClass == USB_CLASS_CDC_DATA ||
-                (iface.interfaceClass == UsbConstants.USB_CLASS_VENDOR_SPEC &&
-                 iface.endpointCount >= 2)
-            ) {
+            if (iface.interfaceClass == USB_CLASS_CDC_DATA) {
                 var inEp: UsbEndpoint? = null
                 var outEp: UsbEndpoint? = null
 
@@ -128,7 +126,7 @@ class CdcAcmDevice(
 
     /**
      * Set DTR and RTS control lines via CDC ACM SET_CONTROL_LINE_STATE.
-     * DTR -> GPIO9 (boot mode select), RTS -> EN (chip reset).
+     * Native USB Serial/JTAG interprets these control lines internally.
      */
     fun setDtrRts(dtr: Boolean, rts: Boolean) {
         mDtr = dtr
@@ -166,7 +164,7 @@ class CdcAcmDevice(
     }
 
     /**
-     * Programmatically enter ESP32-C3 ROM bootloader via the native
+     * Programmatically enter ESP32-C3/S3 ROM bootloader via the native
      * USB Serial/JTAG CDC control-line sequence used by esptool-js.
      * No physical button press is required when USB Serial/JTAG download
      * mode is not disabled and the running firmware keeps USB alive.

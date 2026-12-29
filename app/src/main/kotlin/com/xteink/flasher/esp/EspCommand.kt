@@ -22,6 +22,8 @@ object EspCommand {
     const val CMD_SPI_ATTACH: Byte = 0x0D
     const val CMD_SPI_READ: Byte = 0x0E
     const val CMD_CHANGE_BAUD: Byte = 0x0F
+    const val CMD_SPI_FLASH_MD5: Byte = 0x13
+    const val CMD_GET_SECURITY_INFO: Byte = 0x14
 
     // SYNC pattern: 0x07 0x07 0x12 0x20 + 32x 0x55
     val SYNC_PATTERN: ByteArray = byteArrayOf(
@@ -236,6 +238,10 @@ object EspCommand {
         buf.putInt(size)
         return buf.array()
     }
+
+    fun buildFlashMd5Payload(address: Int, size: Int): ByteArray =
+        ByteBuffer.allocate(16).order(ByteOrder.LITTLE_ENDIAN).putInt(address).putInt(size)
+            .putInt(0).putInt(0).array()
 
     fun buildChangeBaudPayload(baud: Int): ByteArray {
         val buf = ByteBuffer.allocate(8)

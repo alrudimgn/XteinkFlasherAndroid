@@ -51,18 +51,22 @@ object FirmwareValidation {
         )
         require(parts.containsAll(required)) { "OTA geometry does not match ${profile.title}" }
         require(parts.count { it.type == 0 && it.subtype in 0x10..0x1F } == 2) { "Unexpected OTA slot count" }
-        if (profile.chip == EspChip.S3) {
-            val expected = required + setOf(
-                Partition(1, 2, 0x9000, 0x5000),
-                Partition(1, 0x83, 0xFD0000, 0x14000),
-                Partition(1, 3, 0xFE4000, 0x1C000)
-            )
-            require(parts.size == expected.size && parts.toSet() == expected) { "Partition table does not match X4 Classic/Pro" }
+        val common = required + Partition(1, 2, 0x9000, 0x5000)
+        val expected = if (profile.chip == EspChip.S3) {
+            // Supplied CSVs use LittleFS; a separate real Pro dump uses SPIFFS.
+            setOf(0x82, 0x83).map { fs ->
+                common + setOf(Partition(1, fs, 0xFD0000, 0x14000), Partition(1, 3, 0xFE4000, 0x1C000))
+            }
+        } else {
+            listOf(common + setOf(Partition(1, 0x82, 0xC90000, 0x360000), Partition(1, 3, 0xFF0000, 0x10000)))
+        }
+        require(expected.any { parts.size == it.size && parts.toSet() == it }) {
+            "Partition table does not match the supported layout for ${profile.title}"
         }
     }
 
     fun fullImage(data: ByteArray, profile: FlashProfile) {
-        require(data.size == FlashConfig.FLASH_SIZE) { "Full flash image must be exactly 16 MiB" }
+        require(data.size == profile.flashSize) { "Full flash image must be exactly 16 MiB" }
         image(data.copyOfRange(0, FlashConfig.PARTITIONS_ADDR), profile, FlashConfig.PARTITIONS_ADDR, "Bootloader")
         partitionTable(data.copyOfRange(FlashConfig.PARTITIONS_ADDR, FlashConfig.PARTITIONS_ADDR + 0x1000), profile)
         // Backups may have one erased slot; every populated application must target the chip.
@@ -70,6 +74,9 @@ object FirmwareValidation {
             val start = profile.slotAddress(slot)
             if ((data[start].toInt() and 0xFF) != 0xFF) {
                 image(data.copyOfRange(start, start + 24), profile, profile.appSlotSize, "app$slot")
+            } else {
+                // A partially erased header is not a valid populated slot.
+                require((start until start + 24).all { u8(data[it]) == 255 }) { "Invalid erased app$slot header" }
             }
         }
     }

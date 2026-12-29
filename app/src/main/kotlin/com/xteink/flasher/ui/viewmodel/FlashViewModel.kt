@@ -202,10 +202,13 @@ class FlashViewModel(private val application: Application) : AndroidViewModel(ap
                 try {
                     _uiState.value = _uiState.value.copy(isFlashing = true, progressPercent = 0f)
                     val data = eng.backupFlash { progress -> updateProgress(progress) }
-                    application.contentResolver.openOutputStream(backupUri)?.use { output ->
+                    application.contentResolver.openOutputStream(backupUri, "wt")?.use { output ->
                         output.write(data)
                     } ?: throw Exception("Cannot open backup file for writing")
-                    logger.ok("Backup saved (${data.size} bytes)")
+                    // Reopen the selected SAF document and verify exactly the bytes persisted.
+                    val saved = readUriToBytes(backupUri, _uiState.value.profile.flashSize)
+                    if (!data.contentEquals(saved)) throw IllegalStateException("Saved backup differs from verified flash data")
+                    logger.ok("Backup saved and read-back verified (${data.size} bytes)")
                     updateProgress(FlashProgress.Complete(true, "Backup saved"))
                 } catch (e: Exception) {
                     updateProgress(FlashProgress.Error(e.message ?: "Unknown error", e))
@@ -224,7 +227,7 @@ class FlashViewModel(private val application: Application) : AndroidViewModel(ap
             withContext(Dispatchers.IO) {
                 try {
                     _uiState.value = _uiState.value.copy(isFlashing = true, progressPercent = 0f)
-                    val data = readUriToBytes(restoreUri)
+                    val data = readUriToBytes(restoreUri, _uiState.value.profile.flashSize)
                     eng.restoreFlash(data) { progress -> updateProgress(progress) }
                 } catch (e: Exception) {
                     updateProgress(FlashProgress.Error(e.message ?: "Unknown error", e))
@@ -298,9 +301,17 @@ class FlashViewModel(private val application: Application) : AndroidViewModel(ap
         }
     }
 
-    private fun readUriToBytes(uri: Uri): ByteArray {
-        return application.contentResolver.openInputStream(uri)?.use {
-            it.readBytes()
+    private fun readUriToBytes(uri: Uri, maxSize: Int = com.xteink.flasher.flash.FlashConfig.FLASH_SIZE): ByteArray {
+        return application.contentResolver.openInputStream(uri)?.use { input ->
+            val output = java.io.ByteArrayOutputStream()
+            val buffer = ByteArray(64 * 1024)
+            while (true) {
+                val n = input.read(buffer)
+                if (n < 0) break
+                require(output.size().toLong() + n <= maxSize) { "Selected file exceeds supported size" }
+                output.write(buffer, 0, n)
+            }
+            output.toByteArray()
         } ?: throw IllegalStateException("Cannot read file: $uri")
     }
 }

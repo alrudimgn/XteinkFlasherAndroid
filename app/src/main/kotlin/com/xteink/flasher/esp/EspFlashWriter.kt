@@ -25,12 +25,16 @@ class EspFlashWriter(private val executor: EspCommandExecutor) {
         progressCallback: ((written: Int, total: Int) -> Unit)? = null
     ) {
         val size = data.size
+        require(address >= 0 && address % 4096 == 0 && size > 0) { "Invalid write address/size" }
         val blocks = (size + blockSize - 1) / blockSize
+        require(address.toLong() + blocks.toLong() * blockSize <= com.xteink.flasher.flash.FlashConfig.FLASH_SIZE) { "Write exceeds flash boundary" }
 
         // FLASH_BEGIN
         val beginResponse = executor.executeCommand(
             EspCommand.CMD_FLASH_BEGIN,
-            EspCommand.buildFlashBeginPayload(size, blocks, blockSize, address)
+            EspCommand.buildFlashBeginPayload(size, blocks, blockSize, address),
+            // Same erase timeout scaling as esptool (30 seconds/MiB).
+            timeoutMs = maxOf(120_000, ((size.toLong() * 30_000 + 0xFFFFF) / 0x100000).toInt())
         )
         if (!beginResponse.success) {
             throw EspCommandExecutor.EspException(

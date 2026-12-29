@@ -31,20 +31,25 @@ class UsbSerialManager(private val context: Context) {
 
     fun getCdcDevices(): List<UsbDevice> {
         return usbManager.deviceList.values.filter { device ->
-            isCdcAcmDevice(device) || isEspUsbSerial(device)
+            isEspUsbSerial(device) && isCdcAcmDevice(device)
         }
     }
 
     fun isCdcAcmDevice(device: UsbDevice): Boolean {
+        var control = false
+        var data = false
         for (i in 0 until device.interfaceCount) {
             val iface = device.getInterface(i)
-            if (iface.interfaceClass == USB_CLASS_CDC ||
-                iface.interfaceClass == USB_CLASS_CDC_DATA
-            ) {
-                return true
+            if (iface.interfaceClass == USB_CLASS_CDC && iface.interfaceSubclass == 2) control = true
+            if (iface.interfaceClass == USB_CLASS_CDC_DATA) {
+                val endpoints = (0 until iface.endpointCount).map { iface.getEndpoint(it) }
+                    .filter { it.type == android.hardware.usb.UsbConstants.USB_ENDPOINT_XFER_BULK }
+                if (endpoints.any { it.direction == android.hardware.usb.UsbConstants.USB_DIR_IN } &&
+                    endpoints.any { it.direction == android.hardware.usb.UsbConstants.USB_DIR_OUT }) data = true
             }
         }
-        return false
+        // Some firmware exposes USB storage with the SAME VID/PID. Do not select MSC or JTAG.
+        return control && data
     }
 
     fun isEspUsbSerial(device: UsbDevice): Boolean {

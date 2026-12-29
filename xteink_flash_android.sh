@@ -528,27 +528,28 @@ backup_flash() {
     read -r ans
     backup_path="${ans:-$backup_path}"
 
-    info "Читаю всю flash (16 MiB) через --no-stub..."
-    info "Это займёт ~30 минут при baud ${BAUD}."
-    echo ""
-
-    if ! run_esptool --no-stub read_flash \
-        "0x0" "0x1000000" "$backup_path" 2>&1; then
-        err "Ошибка чтения flash."
+    if [[ -e "$backup_path" ]]; then
+        err "Файл уже существует. Выберите новый путь."
         return 1
     fi
-
-    local fsize
-    fsize="$(stat -c %s "$backup_path" 2>/dev/null || stat -f %z "$backup_path" 2>/dev/null)"
-    ok "Бэкап сохранён: ${backup_path} (${fsize} bytes)"
-
-    info "SHA-256:"
-    run_root sha256sum "$backup_path" 2>/dev/null || \
-        "${PYTHON}" -c "
-import hashlib, sys
-h = hashlib.sha256(open(sys.argv[1],'rb').read()).hexdigest()
-print(f'  {h}  {sys.argv[1]}')
-" "$backup_path"
+    local tmp
+    tmp="$(mktemp "${backup_path}.partial.XXXXXX")" || return 1
+    chmod 600 "$tmp" || { rm -f "$tmp"; return 1; }
+    info "Читаю всю flash (16 MiB) через --no-stub, затем проверяю MD5 через ROM."
+    if ! run_esptool --no-stub --after no_reset read_flash 0x0 0x1000000 "$tmp" ||
+       ! run_root "${PYTHON}" "${SCRIPT_DIR}/tools/xteink_probe.py" verify "$PORT" "$BAUD" "$CHIP" "$tmp"; then
+        err "Ошибка чтения или проверки; непроверенный файл не сохранён."
+        rm -f "$tmp"
+        return 1
+    fi
+    if ! validate_file full "$tmp"; then
+        warn "Сохранён сырой дамп для диагностики; обычное восстановление его отклонит."
+    fi
+    if [[ -e "$backup_path" ]] || ! mv -n "$tmp" "$backup_path" || [[ -e "$tmp" ]]; then
+        err "Не удалось сохранить файл. Проверенная копия: $tmp"
+        return 1
+    fi
+    ok "Проверенный бэкап сохранён: $backup_path (16777216 bytes). Храните его приватно."
 }
 
 # ---------------------------------------------------------------------------
@@ -574,13 +575,17 @@ restore_flash() {
     info "Используется --no-stub для надёжности."
     echo ""
 
-    if ! run_esptool --no-stub write_flash \
+    if ! run_esptool --no-stub --after no_reset write_flash --flash_mode keep --flash_freq keep --flash_size keep \
         "0x0" "$backup_path" 2>&1; then
         err "Ошибка восстановления flash."
         return 1
     fi
 
-    ok "Flash восстановлена из бэкапа."
+    if ! run_root "${PYTHON}" "${SCRIPT_DIR}/tools/xteink_probe.py" verify "$PORT" "$BAUD" "$CHIP" "$backup_path"; then
+        err "Восстановление не подтверждено; не продолжайте запись."
+        return 1
+    fi
+    ok "Flash восстановлена и проверена. Перезагрузите устройство для выхода из ROM."
 }
 
 # ---------------------------------------------------------------------------

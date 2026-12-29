@@ -115,4 +115,50 @@ class FirmwareValidationTest {
         ota[0x1000 + 28] = (ota[0x1000 + 28].toInt() xor 1).toByte()
         assertEquals(0, OtadataBuilder.parse(ota).activeSlot)
     }
+
+    @Test fun allFourFullBackupsAndCrossFamilyRejection() {
+        for (profile in FlashProfile.entries) {
+            val table = when (profile) {
+                FlashProfile.X3, FlashProfile.X4 -> "X4C3_documented-layout.csv"
+                FlashProfile.X4_CLASSIC -> "X4Classic_partition-table.csv"
+                FlashProfile.X4_PRO -> "X4Pro_partition-table.csv"
+            }
+            val raw = ByteArray(profile.flashSize) { 0xFF.toByte() }
+            image(profile.chip).copyInto(raw, 0)
+            tableFromCsv(table).copyInto(raw, FlashConfig.PARTITIONS_ADDR)
+            image(profile.chip).copyInto(raw, profile.slotAddress(0))
+            // Both erased and populated second slots are valid.
+            FirmwareValidation.fullImage(raw, profile)
+            image(profile.chip).copyInto(raw, profile.slotAddress(1))
+            FirmwareValidation.fullImage(raw, profile)
+            val wrong = if (profile.chip == EspChip.C3) FlashProfile.X4_PRO else FlashProfile.X4
+            assertThrows(IllegalArgumentException::class.java) { FirmwareValidation.fullImage(raw, wrong) }
+            raw[profile.slotAddress(1) + 12] = wrong.chip.imageId.toByte()
+            assertThrows(IllegalArgumentException::class.java) { FirmwareValidation.fullImage(raw, profile) }
+        }
+    }
+
+    @Test fun alternateS3SpiffsAndExactCapacity() {
+        val spiffs = tableFromCsv("X4Pro_stock-spiffs-layout.csv")
+        FirmwareValidation.partitionTable(spiffs, FlashProfile.X4_PRO)
+        FirmwareValidation.partitionTable(spiffs, FlashProfile.X4_CLASSIC)
+        assertThrows(IllegalArgumentException::class.java) { FirmwareValidation.partitionTable(spiffs, FlashProfile.X3) }
+        assertTrue(FlashConfig.is16MiBJedec(0x1840EFL))
+        assertTrue(FlashConfig.is16MiBJedec(0x3840EFL))
+        assertFalse(FlashConfig.is16MiBJedec(0x1740EFL))
+        assertFalse(FlashConfig.is16MiBJedec(0x1940EFL))
+        assertFalse(FlashConfig.is16MiBJedec(0xFFFFFFL))
+        assertFalse(FlashConfig.is16MiBJedec(0x180000L))
+        assertArrayEquals(byteArrayOf(0,0,0,0,0,0,0,1,0,0,0,0,0,0,0,0),
+            EspCommand.buildFlashMd5Payload(0, 0x1000000))
+    }
+
+    @Test fun wrongDataPartitionRejectedEvenWithCorrectOta() {
+        val table = tableFromCsv("X4C3_documented-layout.csv")
+        // Change data partition type and recompute checksum: wrong layout, not corrupt checksum.
+        table[4 * 32 + 3] = 0x83.toByte()
+        MessageDigest.getInstance("MD5").digest(table.copyOfRange(0, 6 * 32))
+            .copyInto(table, 6 * 32 + 16)
+        assertThrows(IllegalArgumentException::class.java) { FirmwareValidation.partitionTable(table, FlashProfile.X4) }
+    }
 }

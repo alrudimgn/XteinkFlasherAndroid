@@ -23,6 +23,7 @@ class EspFlashReader(private val executor: EspCommandExecutor) {
         size: Int,
         progressCallback: ((read: Int, total: Int) -> Unit)? = null
     ): ByteArray {
+        require(address >= 0 && size > 0 && address.toLong() + size <= com.xteink.flasher.flash.FlashConfig.FLASH_SIZE) { "Read exceeds flash boundary" }
         val result = ByteArray(size)
         var offset = 0
 
@@ -42,6 +43,7 @@ class EspFlashReader(private val executor: EspCommandExecutor) {
                 )
             }
 
+            require(response.payload.size == READ_CHUNK_SIZE + 4) { "Malformed ROM SPI_READ response" }
             val dataPayload = response.payload.copyOfRange(0, READ_CHUNK_SIZE)
 
             val copyLen = minOf(dataPayload.size, chunkSize)

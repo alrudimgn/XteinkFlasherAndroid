@@ -6,6 +6,7 @@ import sys
 import time
 
 GPIO, MUX = 0x60004000, 0x60009000
+FLASH_SIZE = 0x1000000
 MODELS = {"X3": ("esp32c3", 5, 0x650000, 0x640000),
           "X4": ("esp32c3", 5, 0x650000, 0x640000),
           "X4_CLASSIC": ("esp32s3", 9, 0x7F0000, 0x7E0000),
@@ -177,6 +178,45 @@ class Bus:
             self.stop()
 
 
+def is_16mib_jedec(flash_id):
+    return (flash_id & 255) not in (0, 255) and ((flash_id >> 16) & 255) in (0x18, 0x38)
+
+
+def prepare_flash(esp, chip):
+    if esp.IS_STUB or esp.secure_download_mode:
+        raise ValueError("Unrestricted ROM mode required")
+    info = esp.get_security_info()
+    expected = 5 if chip == "esp32c3" else 9
+    if info["chip_id"] != expected or info["flags"] & 5 or bin(info["flash_crypt_cnt"]).count("1") % 2:
+        raise ValueError("Unsupported secure boot, encrypted flash or chip mismatch")
+    esp.flash_spi_attach(0)
+    flash_id = esp.flash_id()
+    if not is_16mib_jedec(flash_id):
+        raise ValueError(f"Expected physical 16 MiB flash, JEDEC ID {flash_id:#x}")
+    esp.flash_set_parameters(FLASH_SIZE)
+
+
+def verify_rom(port, baud, chip, path):
+    import esptool
+    with open(path, "rb") as f:
+        data = f.read(FLASH_SIZE + 1)
+    if len(data) != FLASH_SIZE:
+        raise ValueError("Backup length must be exactly 16 MiB")
+    esp = esptool.detect_chip(port, int(baud), connect_mode="no_reset")
+    try:
+        if esp.CHIP_NAME != {"esp32c3": "ESP32-C3", "esp32s3": "ESP32-S3"}[chip]:
+            raise ValueError("Connected chip changed")
+        prepare_flash(esp, chip)
+        expected = hashlib.md5(data).hexdigest()
+        actual = esp.flash_md5sum(0, FLASH_SIZE).lower()
+        if actual != expected:
+            raise ValueError("Full flash MD5 mismatch")
+        print("Verified ROM MD5:", actual)
+        print("SHA-256:", hashlib.sha256(data).hexdigest())
+    finally:
+        esp._port.close()
+
+
 def detect(port, baud):
     import esptool
     esp = esptool.detect_chip(port, int(baud))
@@ -184,6 +224,7 @@ def detect(port, baud):
         chip = {"ESP32-C3": "esp32c3", "ESP32-S3": "esp32s3"}.get(esp.CHIP_NAME)
         if not chip or esp.IS_STUB or esp.secure_download_mode:
             raise ValueError("Unsupported chip or unavailable ROM probe")
+        prepare_flash(esp, chip)
         prefix = None
         if chip == "esp32s3":
             try:
@@ -237,8 +278,13 @@ def partitions(data, model):
     required = {(1, 0, 0xE000, 0x2000), (0, 0x10, 0x10000, slot_size), (0, 0x11, app1, slot_size)}
     if not terminated or not required.issubset(parts) or sum(k == 0 and 0x10 <= t <= 0x1F for k,t,_,_ in parts) != 2:
         raise ValueError("OTA layout mismatch")
-    if chip == "esp32s3" and set(parts) != required | {(1, 2, 0x9000, 0x5000), (1, 0x83, 0xFD0000, 0x14000), (1, 3, 0xFE4000, 0x1C000)}:
-        raise ValueError("S3 partition layout mismatch")
+    common = required | {(1, 2, 0x9000, 0x5000)}
+    if chip == "esp32s3":
+        expected = [common | {(1, fs, 0xFD0000, 0x14000), (1, 3, 0xFE4000, 0x1C000)} for fs in (0x82, 0x83)]
+    else:
+        expected = [common | {(1, 0x82, 0xC90000, 0x360000), (1, 3, 0xFF0000, 0x10000)}]
+    if not any(len(parts) == len(layout) and set(parts) == layout for layout in expected):
+        raise ValueError("Partition layout mismatch")
 
 
 def validate(kind, model, path):
@@ -259,6 +305,8 @@ def validate(kind, model, path):
         for offset in (0x10000, app1):
             if data[offset] != 255:
                 image(data[offset:offset+24], model, slot_size)
+            elif data[offset:offset+24] != b"\xff"*24:
+                raise ValueError("Invalid erased app header")
     else:
         raise ValueError("Unknown validation type")
 
@@ -267,6 +315,8 @@ if __name__ == "__main__":
     try:
         if sys.argv[1] == "detect":
             detect(*sys.argv[2:])
+        elif sys.argv[1] == "verify":
+            verify_rom(*sys.argv[2:])
         else:
             validate(*sys.argv[1:])
     except Exception as exc:

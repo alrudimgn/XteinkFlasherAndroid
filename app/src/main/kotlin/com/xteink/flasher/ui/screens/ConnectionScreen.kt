@@ -78,7 +78,7 @@ fun ConnectionScreen(
                 Text(
                     text = "1. Connect your Xteink reader via USB-C OTG\n" +
                            "2. Select USB device (auto detect or manual model)\n" +
-                           "3. Connect enters ROM bootloader (read-only identification)",
+                           "3. Exit USB Drive / file transfer mode; Connect enters ROM (no flash writes)",
                     modifier = Modifier.padding(16.dp),
                     style = MaterialTheme.typography.bodyMedium
                 )
@@ -168,7 +168,7 @@ fun ConnectionScreen(
 
             if (state.devices.isEmpty()) {
                 Text(
-                    "No USB devices found",
+                    "No compatible USB Serial/JTAG port found",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
