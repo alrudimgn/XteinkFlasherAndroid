@@ -47,6 +47,14 @@ class EspBootloader(private val executor: EspCommandExecutor) {
         return response.value
     }
 
+    /** Volatile MMIO only, used by the board probe. Never call for eFuse registers. */
+    fun writeRegister(address: Int, value: Int, mask: Int) {
+        val payload = java.nio.ByteBuffer.allocate(16).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+            .putInt(address).putInt(value).putInt(mask).putInt(0).array()
+        val response = executor.executeCommand(EspCommand.CMD_WRITE_REG, payload, timeoutMs = 1000)
+        if (!response.success) throw BootloaderException("GPIO register write failed")
+    }
+
     /**
      * Attach to SPI flash.
      */

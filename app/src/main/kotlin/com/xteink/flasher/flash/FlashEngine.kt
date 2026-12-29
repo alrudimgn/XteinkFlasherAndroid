@@ -116,7 +116,7 @@ class FlashEngine(
         return detected
     }
 
-    /** Read-only ROM probe. No flash attach, erase, write or GPIO reconfiguration. */
+    /** ROM probe: reads eFuse and temporarily configures documented GPIO/I2C pins, restoring them. */
     fun identify(progress: (FlashProgress) -> Unit): ModelDetection.Result {
         val chip = connectRom(progress)
         val prefix = if (chip == EspChip.S3) {
@@ -130,18 +130,27 @@ class FlashEngine(
                 null
             }
         } else null
-        return ModelDetection.classify(chip, prefix)
+        val hardware = try {
+            HardwareProbe(bootloader::readRegister, bootloader::writeRegister).detect(chip)
+        } catch (e: Exception) {
+            if (e.message?.startsWith("GPIO restore failed") == true) throw e
+            logger.warn("Hardware fingerprint unavailable: ${e.message}")
+            ModelDetection.Hardware()
+        }
+        return ModelDetection.classify(chip, prefix, hardware)
+            .also { logger.info(it.evidence) }
     }
 
     fun connect(progress: (FlashProgress) -> Unit) {
         val result = identify(progress)
         // A probe session can be reused once; subsequent operations re-enter the ROM.
         device.romSessionReady = false
+        if (result.conflict) throw FlashException("Conflicting hardware and factory identity; reconnect and investigate")
         if (result.chip != profile.chip) {
             throw FlashException("Detected ${result.chip.displayName}, selected ${profile.title} requires ${profile.chip.displayName}")
         }
         if (result.profile != null && result.profile != profile) {
-            throw FlashException("Factory prefix suggests ${result.profile.title}; selected ${profile.title}. Disconnect and review the model.")
+            throw FlashException("Hardware/factory identity suggests ${result.profile.title}; selected ${profile.title}. Disconnect and review the model.")
         }
         logger.ok("Detected ${result.chip.displayName}; selected model: ${profile.title}")
         flashWriter.blockSize = EspFlashWriter.ROM_BLOCK_SIZE

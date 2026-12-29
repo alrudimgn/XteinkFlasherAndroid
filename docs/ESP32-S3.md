@@ -1,6 +1,6 @@
-# ESP32-S3 support (1.1.0 development)
+# ESP32-S3 support (1.1.2 development)
  
-Auto detect reads the ROM chip and observed factory serial prefix from the S3 eFuse shadow registers. Unknown prefixes require manual selection; verify firmware compatibility in all cases. See [automatic identification](AUTO-DETECTION.md). Classic and Pro share USB identity, ESP32-S3 and identical partition geometry.
+Auto detect reads the ROM chip, probes I2C hardware and reads an observed S3 eFuse prefix. Inconclusive evidence requires manual selection; verify firmware compatibility in all cases. See [automatic identification](AUTO-DETECTION.md). Classic and Pro share USB identity, ESP32-S3 and identical partition geometry.
 
 | Model | Chip | app0 | app1 | Slot size |
 | --- | --- | --- | --- | --- |
@@ -13,4 +13,4 @@ No C3 RAM stub is uploaded to S3: the ROM slow-read and write commands are used 
 
 CI: Android checks builds a debug APK and runs JVM tests. Manual acceptance: on each of four models enter download mode via USB, verify chip probe and OTA status, then backup, app-only flash, switch slots, full recovery, restore, and reboot. Test wrong-chip and wrong-layout rejection before writes. Classic/Pro firmware must be selected by the operator.
 
-Base commit: 07ea3dc234941c205f387d7906fdfbefba9b3e9b. Existing root APK and shell script remain unchanged (shell script is C3-specific).
+Base commit: 07ea3dc234941c205f387d7906fdfbefba9b3e9b. Existing root APK remains unchanged. The Termux script is renamed to `xteink_flash_android.sh`, supports both chips and uses `tools/xteink_probe.py`.

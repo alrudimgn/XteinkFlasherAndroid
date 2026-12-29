@@ -118,7 +118,7 @@ fun ConnectionScreen(
                 }
             }
             if (state.profile?.chip == com.xteink.flasher.flash.EspChip.S3) {
-                Text("Confirm firmware is for the exact reader model; auto detection uses observed factory prefixes.",
+                Text("Confirm firmware is for the exact reader model; auto detection uses I2C hardware and factory prefixes.",
                     style = MaterialTheme.typography.bodySmall)
             }
 

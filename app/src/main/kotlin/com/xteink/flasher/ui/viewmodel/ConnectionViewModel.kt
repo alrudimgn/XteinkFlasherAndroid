@@ -115,7 +115,7 @@ class ConnectionViewModel(application: Application) : AndroidViewModel(applicati
 
         val chosen = _state.value.profile
         val baud = _state.value.baudRate
-        _state.value = _state.value.copy(isProbing = true, statusText = "Reading ROM chip and factory model prefix...", error = null)
+        _state.value = _state.value.copy(isProbing = true, statusText = "Detecting chip and reader hardware (I2C)...", error = null)
         viewModelScope.launch {
             try {
                 val result = withContext(Dispatchers.IO) {
@@ -124,9 +124,10 @@ class ConnectionViewModel(application: Application) : AndroidViewModel(applicati
                     probe.reconnectHandler = usbManager::waitForReenumeration
                     probe.identify {}
                 }
+                if (result.conflict) throw IllegalStateException("Conflicting hardware and factory identity")
                 if (chosen != null && (chosen.chip != result.chip ||
                             (result.profile != null && result.profile != chosen))) {
-                    throw IllegalStateException("Selected model conflicts with the ROM/factory prefix")
+                    throw IllegalStateException("Selected model conflicts with the ROM/hardware identification")
                 }
                 _state.value = _state.value.copy(
                     cdcDevice = cdcDevice,
@@ -135,8 +136,8 @@ class ConnectionViewModel(application: Application) : AndroidViewModel(applicati
                     detectedProfile = result.profile,
                     isConnected = true,
                     isProbing = false,
-                    chipInfo = result.chip.displayName + (result.prefix?.let { " | Factory prefix: $it" } ?: ""),
-                    statusText = if (result.profile != null) "Model detected (observed factory prefix)"
+                    chipInfo = result.chip.displayName + (result.prefix?.let { " | Factory prefix: $it" } ?: "") + " | " + result.evidence,
+                    statusText = if (result.profile != null) "Model detected (hardware/factory evidence)"
                         else if (chosen != null) "Chip verified; model manually selected"
                         else "Chip verified; choose your exact model",
                     error = null
