@@ -19,9 +19,6 @@ class UsbSerialManager(private val context: Context) {
         // ESP32-C3 and ESP32-S3 USB-Serial/JTAG VID:PID
         private const val ESP_USB_SERIAL_VID = 0x303A
         private const val ESP_USB_SERIAL_PID = 0x1001
-        // CDC ACM class
-        private const val USB_CLASS_CDC = 2
-        private const val USB_CLASS_CDC_DATA = 0x0A
     }
 
     private val usbManager: UsbManager =
@@ -29,28 +26,10 @@ class UsbSerialManager(private val context: Context) {
 
     fun getAllDevices(): List<UsbDevice> = usbManager.deviceList.values.toList()
 
-    fun getCdcDevices(): List<UsbDevice> {
-        return usbManager.deviceList.values.filter { device ->
-            isEspUsbSerial(device) && isCdcAcmDevice(device)
-        }
-    }
+    fun getCdcDevices(): List<UsbDevice> =
+        getAllDevices().filter { isCdcAcmDevice(it) }
 
-    fun isCdcAcmDevice(device: UsbDevice): Boolean {
-        var control = false
-        var data = false
-        for (i in 0 until device.interfaceCount) {
-            val iface = device.getInterface(i)
-            if (iface.interfaceClass == USB_CLASS_CDC && iface.interfaceSubclass == 2) control = true
-            if (iface.interfaceClass == USB_CLASS_CDC_DATA) {
-                val endpoints = (0 until iface.endpointCount).map { iface.getEndpoint(it) }
-                    .filter { it.type == android.hardware.usb.UsbConstants.USB_ENDPOINT_XFER_BULK }
-                if (endpoints.any { it.direction == android.hardware.usb.UsbConstants.USB_DIR_IN } &&
-                    endpoints.any { it.direction == android.hardware.usb.UsbConstants.USB_DIR_OUT }) data = true
-            }
-        }
-        // Some firmware exposes USB storage with the SAME VID/PID. Do not select MSC or JTAG.
-        return control && data
-    }
+    fun isCdcAcmDevice(device: UsbDevice): Boolean = device.serialPort() != null
 
     fun isEspUsbSerial(device: UsbDevice): Boolean {
         return device.vendorId == ESP_USB_SERIAL_VID && device.productId == ESP_USB_SERIAL_PID
@@ -68,7 +47,7 @@ class UsbSerialManager(private val context: Context) {
             0
         }
         val permissionIntent = PendingIntent.getBroadcast(
-            context, 0, Intent(ACTION_USB_PERMISSION), flags
+            context, device.deviceId, Intent(ACTION_USB_PERMISSION).setPackage(context.packageName), flags
         )
         usbManager.requestPermission(device, permissionIntent)
         return false
@@ -89,8 +68,8 @@ class UsbSerialManager(private val context: Context) {
                         }
                         val granted = intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)
                         if (dev?.deviceName == device.deviceName) {
-                            context.unregisterReceiver(this)
-                            cont.resume(granted)
+                            try { context.unregisterReceiver(this) } catch (_: IllegalArgumentException) {}
+                            if (cont.isActive) cont.resume(granted && hasPermission(device))
                         }
                     }
                 }
@@ -109,22 +88,26 @@ class UsbSerialManager(private val context: Context) {
                 0
             }
             val permissionIntent = PendingIntent.getBroadcast(
-                context, 0, Intent(ACTION_USB_PERMISSION), flags
+                context, device.deviceId, Intent(ACTION_USB_PERMISSION).setPackage(context.packageName), flags
             )
-            usbManager.requestPermission(device, permissionIntent)
-
             cont.invokeOnCancellation {
                 try { context.unregisterReceiver(receiver) } catch (_: Exception) {}
+            }
+            try {
+                usbManager.requestPermission(device, permissionIntent)
+            } catch (_: Exception) {
+                try { context.unregisterReceiver(receiver) } catch (_: Exception) {}
+                if (cont.isActive) cont.resume(false)
             }
         }
     }
 
     /** Refuse ambiguous reconnections rather than attaching to a different reader. */
     fun waitForReenumeration(previous: CdcAcmDevice.DeviceInfo): Pair<UsbDevice, UsbDeviceConnection>? {
-        val deadline = System.currentTimeMillis() + 5000L
-        Thread.sleep(300)
+        var deadline = android.os.SystemClock.elapsedRealtime() + 8000L
+        Thread.sleep(700)
         val permissionRequested = mutableSetOf<String>()
-        while (System.currentTimeMillis() < deadline) {
+        while (android.os.SystemClock.elapsedRealtime() < deadline) {
             val candidates = getCdcDevices().filter {
                 it.vendorId == previous.vendorId && it.productId == previous.productId
             }
@@ -132,10 +115,13 @@ class UsbSerialManager(private val context: Context) {
             val candidate = candidates.singleOrNull()
             if (candidate != null) {
                 if (!hasPermission(candidate)) {
-                    if (permissionRequested.add(candidate.deviceName)) requestPermission(candidate)
+                    if (permissionRequested.add(candidate.deviceName)) {
+                        deadline = maxOf(deadline, android.os.SystemClock.elapsedRealtime() + 60_000L)
+                        requestPermission(candidate)
+                    }
                 } else {
                     val serial = try { candidate.serialNumber } catch (_: Exception) { null }
-                    if (previous.serialNumber != null && serial != previous.serialNumber) return null
+                    if (!UsbPortPolicy.serialCompatible(previous.serialNumber, serial)) return null
                     openDevice(candidate)?.let { return candidate to it }
                 }
             }

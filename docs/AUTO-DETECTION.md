@@ -1,4 +1,4 @@
-# Automatic reader identification (development 1.1.3)
+# Automatic reader identification (development 1.1.4)
 
 Both the native APK and renamed Termux entry point `xteink_flash_android.sh` (with `tools/xteink_probe.py`) use actual ROM chip identification and two-pass hardware fingerprinting. Exact model is selected automatically when evidence is conclusive; manual matching-chip selection remains available for damaged, locked, unpowered or unknown revisions. Conflicting positive S3 identities stop operations. A firmware's chip ID and partition table validate geometry, not model.
 
@@ -10,7 +10,7 @@ Both the native APK and renamed Termux entry point `xteink_flash_android.sh` (wi
 S3 factory prefix is independently read from eFuse BLOCK_USR_DATA shadow registers 0x6000707C and 0x60007080. Observed prefixes: X4BB02CN (Classic), X4CB02EN/X4CB02CN (Pro). A valid positive fingerprint conflicting with the prefix blocks operations. If no positive I2C fingerprint, the observed prefix is used but the UI reports that GT911/IMU was not confirmed. The first eight bytes only are retrieved. Classic EN and other prefixes are not assumed.
 
 ## USB identity
-All four use the native USB Serial/JTAG VID:PID 303A:1001 in flashing mode. It is not a model discriminator. A mass-storage persona can share it; app discovery checks the actual CDC control/data interfaces. See [final audit](FINAL-AUDIT.md).
+All four use the native USB Serial/JTAG VID:PID 303A:1001 in flashing mode. It is not a model discriminator. A mass-storage persona can share it; app discovery checks the serial data interfaces (standard CDC preferred, narrowly scoped legacy native fallback). See [connection audit](USB-CONNECTION.md). See [final audit](FINAL-AUDIT.md).
 
 ## Electrical constraints
 - Pro and Classic share SDA39/SCL38 and GPIO1 (master peripheral power enable, active high). GPIO2 is Pro touch rail enable (active low) or Classic active-low input key. GPIO2 is only pulled low, never driven high. The ROM has no application button handler.

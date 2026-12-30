@@ -1,5 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- C3/S3 USB Serial/JTAG, require CDC ACM control interface; not USB storage. -->
-    <usb-device vendor-id="12346" product-id="4097" class="2" subclass="2" />
+    <!-- ESP32-C3/S3 USB-Serial/JTAG (runtime verifies serial interfaces) -->
+    <usb-device vendor-id="12346" product-id="4097" />
+    <!-- Generic CDC ACM -->
+    <usb-device class="2" subclass="2" />
 </resources>

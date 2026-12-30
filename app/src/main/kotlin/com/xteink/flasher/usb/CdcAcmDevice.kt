@@ -11,8 +11,6 @@ class CdcAcmDevice(
     private var connection: UsbDeviceConnection
 ) {
     companion object {
-        private const val USB_CLASS_CDC_DATA = 0x0A
-        private const val USB_CLASS_CDC_CONTROL = 0x02
         private const val USB_RT_ACM = 0x21  // OUT | CLASS | INTERFACE
         private const val SET_CONTROL_LINE_STATE = 0x22
         private const val SET_LINE_CODING = 0x20
@@ -55,44 +53,22 @@ class CdcAcmDevice(
     }
 
     fun open(): Boolean {
-        // Find CDC ACM control interface (for DTR/RTS control transfers)
-        for (i in 0 until device.interfaceCount) {
-            val iface = device.getInterface(i)
-            if (iface.interfaceClass == USB_CLASS_CDC_CONTROL && iface.interfaceSubclass == 2) {
-                controlInterface = iface
-                controlIndex = iface.id
-                break
-            }
-        }
-
-        if (controlInterface == null) return false
-        // Find CDC ACM data interface (never claim the vendor-specific JTAG interface)
-        for (i in 0 until device.interfaceCount) {
-            val iface = device.getInterface(i)
-            if (iface.interfaceClass == USB_CLASS_CDC_DATA) {
-                var inEp: UsbEndpoint? = null
-                var outEp: UsbEndpoint? = null
-
-                for (j in 0 until iface.endpointCount) {
-                    val ep = iface.getEndpoint(j)
-                    if (ep.type == UsbConstants.USB_ENDPOINT_XFER_BULK) {
-                        if (ep.direction == UsbConstants.USB_DIR_IN) {
-                            inEp = ep
-                        } else {
-                            outEp = ep
-                        }
-                    }
-                }
-
-                if (inEp != null && outEp != null) {
-                    if (connection.claimInterface(iface, true)) {
-                        dataInterface = iface
-                        bulkInEndpoint = inEp
-                        bulkOutEndpoint = outEp
-                        claimed = true
-                        return true
-                    }
-                }
+        if (claimed) return true
+        val port = device.serialPort() ?: return false
+        controlInterface = port.control?.let { device.getInterface(it) }
+        controlIndex = controlInterface?.id ?: 0
+        for (index in port.data) {
+            val iface = device.getInterface(index)
+            val endpoints = (0 until iface.endpointCount).map { iface.getEndpoint(it) }
+                .filter { it.type == UsbConstants.USB_ENDPOINT_XFER_BULK }
+            val inEp = endpoints.firstOrNull { it.direction == UsbConstants.USB_DIR_IN }
+            val outEp = endpoints.firstOrNull { it.direction == UsbConstants.USB_DIR_OUT }
+            if (inEp != null && outEp != null && connection.claimInterface(iface, true)) {
+                dataInterface = iface
+                bulkInEndpoint = inEp
+                bulkOutEndpoint = outEp
+                claimed = true
+                return true
             }
         }
         return false
@@ -119,9 +95,10 @@ class CdcAcmDevice(
         val ep = bulkInEndpoint ?: return
         val buffer = ByteArray(READ_BUFFER_SIZE)
         // Drain any pending data
-        while (connection.bulkTransfer(ep, buffer, buffer.size, 50) > 0) {
-            // keep draining
-        }
+        // A running firmware can continuously emit logs; never drain indefinitely.
+        val deadline = android.os.SystemClock.elapsedRealtime() + 500
+        while (android.os.SystemClock.elapsedRealtime() < deadline &&
+            connection.bulkTransfer(ep, buffer, buffer.size, 50) > 0) { /* drain */ }
     }
 
     /**

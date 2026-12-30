@@ -35,7 +35,7 @@ class EspCommandExecutor(private val device: CdcAcmDevice) {
         }
 
         // Send the SLIP-encoded frame
-        if (!device.write(encoded)) {
+        if (!device.write(encoded, timeout = if (command == EspCommand.CMD_SYNC) timeoutMs else 10000)) {
             throw EspException("USB write failed for command 0x${command.toUByte().toString(16).uppercase()}")
         }
 

@@ -119,6 +119,7 @@ class FlashEngine(
     /** ROM probe: reads eFuse and temporarily configures documented GPIO/I2C pins, restoring them. */
     fun identify(progress: (FlashProgress) -> Unit): ModelDetection.Result {
         val chip = connectRom(progress)
+        progress(FlashProgress.Preparing)
         val prefix = if (chip == EspChip.S3) {
             try {
                 ModelDetection.decodeS3Prefix(

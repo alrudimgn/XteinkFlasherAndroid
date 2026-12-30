@@ -2,8 +2,8 @@ package com.xteink.flasher.ui.screens
 
 import android.hardware.usb.UsbDevice
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.LightMode
@@ -48,6 +48,7 @@ fun ConnectionScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
+                .verticalScroll(rememberScrollState())
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
@@ -78,7 +79,7 @@ fun ConnectionScreen(
                 Text(
                     text = "1. Connect your Xteink reader via USB-C OTG\n" +
                            "2. Select USB device (auto detect or manual model)\n" +
-                           "3. Exit USB Drive / file transfer mode; Connect enters ROM (no flash writes)",
+                           "3. Exit USB Drive / file transfer mode; Connect requests permission, then enters ROM (no flash writes)",
                     modifier = Modifier.padding(16.dp),
                     style = MaterialTheme.typography.bodyMedium
                 )
@@ -168,16 +169,15 @@ fun ConnectionScreen(
 
             if (state.devices.isEmpty()) {
                 Text(
-                    "No compatible USB Serial/JTAG port found",
+                    "No compatible USB serial port. Exit USB Drive mode, reconnect via OTG and refresh.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             } else {
-                LazyColumn(
-                    modifier = Modifier.weight(1f, fill = false),
+                Column(
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    items(state.devices) { device ->
+                    state.devices.forEach { device ->
                         DeviceItem(
                             device = device,
                             isSelected = state.selectedDevice?.deviceName == device.deviceName,
@@ -195,8 +195,6 @@ fun ConnectionScreen(
                     style = MaterialTheme.typography.bodyMedium
                 )
             }
-
-            Spacer(modifier = Modifier.weight(1f))
 
             // Action buttons
             Row(
@@ -220,7 +218,7 @@ fun ConnectionScreen(
                     modifier = Modifier.weight(1f),
                     enabled = state.selectedDevice != null && !state.isConnected && !state.isProbing
                 ) {
-                    Text(if (state.isProbing) "Identifying..." else "Connect")
+                    Text(if (state.isProbing) "Connecting..." else "Connect")
                 }
             }
 
