@@ -18,3 +18,12 @@ For each X3, X4, X4 Classic and X4 Pro, on real Android OTG:
 5. Before any destructive maintenance, perform and verify a full backup. Existing partition checks are unchanged.
 
 Automated tests cover descriptor selection and serial comparison; they cannot reproduce Android host permissions, device reset or physical I2C behavior.
+
+
+## Repeat-operation regression — 1.1.5
+
+Physical X4 Pro report from 30 December: GT911 confirmed, ESP32-S3 identified, 16 MiB detected; app0 at 0x10000 and OTA data were written successfully. Subsequent app1 attempt stopped at USB re-enumeration before any app1 write. The report does not establish an eFuse change or an invalid app1 offset.
+
+Root defect in the code: after reboot, the claimed USB handle stayed marked open. DTR/RTS for the next operation used that handle even though firmware may have re-enumerated or hidden the serial interface. 1.1.5 closes the handle after every write-triggered reboot and reacquires the matching current USB serial interface before ROM entry. It tries a short ROM SYNC first (supports manually entered ROM), then DTR/RTS if necessary, and reopens after the reset. A stale reusable ROM session is invalidated on failed chip read. OTA status and backup leave a verified ROM session available. Known serial is cached before detach; model/chip/security/partition validation remains unchanged. Missing serial port or USB Drive mode still requires manual ROM entry or a physical reconnect when the running firmware disables USB Serial/JTAG.
+
+Physical regression scenario: X4 Pro, write valid app0, allow reboot, without restarting Android app select valid app1 binary, write app1, confirm actual boot and OTA status. Repeat with manual ROM entry if the running firmware doesn't expose serial. Do not select mass storage or multiple readers. No success claim for app1 until real-device verification.

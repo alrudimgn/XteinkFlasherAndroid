@@ -27,13 +27,7 @@ class FlashEngine(
 
     @Volatile private var cancelled = false
 
-    /**
-     * Handler called after enterBootloader() to reconnect the USB device.
-     * The ESP32-C3 resets and re-enumerates on the USB bus after the DTR/RTS
-     * bootloader entry sequence, so the old UsbDeviceConnection becomes dead.
-     * This handler must find the re-enumerated device, open a new connection,
-     * and return the pair (UsbDevice, UsbDeviceConnection), or null on failure.
-     */
+    /** Acquires the same reader's current USB serial port, before and after a ROM reset. */
     var reconnectHandler: ((CdcAcmDevice.DeviceInfo) -> Pair<UsbDevice, UsbDeviceConnection>?)? = null
 
     fun cancel() {
@@ -48,56 +42,56 @@ class FlashEngine(
      * Connect to the device: enter bootloader, sync, SPI attach, set params.
      */
     private fun connectRom(progress: (FlashProgress) -> Unit): EspChip {
-        // Identification may have already left this exact USB connection in the ROM.
+        // A live ROM session can be reused, but a failed read invalidates it.
         if (device.isOpen() && device.romSessionReady) {
-            val chip = EspChip.fromMagic(bootloader.readChipMagic())
-                ?: throw FlashException("Unsupported chip in existing ROM session")
-            return chip
+            val magic = try { bootloader.readChipMagic() } catch (e: Exception) {
+                logger.warn("Previous ROM connection is no longer usable: ${e.message}")
+                device.closeConnection()
+                null
+            }
+            if (magic != null) {
+                return EspChip.fromMagic(magic)
+                    ?: throw FlashException("Unsupported chip in existing ROM session")
+            }
         }
         progress(FlashProgress.Connecting)
         logger.info("Connecting to USB device...")
-
-        if (!device.isOpen()) {
-            if (!device.open()) {
-                throw FlashException("Failed to open USB device")
-            }
-        }
-
-        // Enter bootloader programmatically via DTR/RTS (no button press needed)
-        logger.info("Entering bootloader via DTR/RTS...")
-        val previousDevice = device.getDeviceInfo()
-        device.enterBootloader()
-
-        // After enterBootloader(), the ESP32-C3 resets and re-enumerates on USB.
-        // The old UsbDeviceConnection is now dead. We must close it, wait for
-        // re-enumeration, find the new device, and open a fresh connection.
         val handler = reconnectHandler
-        if (handler != null) {
-            logger.info("Waiting for device to re-enumerate on USB...")
-            device.closeConnection()
+            ?: throw FlashException("USB reconnection handler unavailable")
 
-            val result = handler(previousDevice)
-            if (result == null) {
-                throw FlashException(
-                    "Device did not re-enumerate after bootloader entry. " +
-                    "Check USB connection and retry."
-                )
-            }
-
-            val (newDevice, newConnection) = result
-            if (!device.reconnect(newDevice, newConnection)) {
-                newConnection.close()
-                throw FlashException("Failed to claim interface after reconnection")
-            }
-            logger.ok("Reconnected after USB re-enumeration")
-        }
-
-        progress(FlashProgress.Syncing)
-        logger.info("Syncing with bootloader...")
-
-        if (!bootloader.sync()) {
-            throw FlashException("Bootloader sync failed. Check USB connection and retry.")
-        }
+        // Never send DTR/RTS through a cached descriptor after a reboot or failed operation.
+        // Reacquire from Android's current device list, then try SYNC first (manual ROM mode).
+        var identity = device.getDeviceInfo()
+        RomConnectionFlow.connect(
+            reopen = { stage ->
+                checkCancelled()
+                logger.info("Acquiring current USB serial port ($stage)...")
+                val result = handler(identity)
+                    ?: throw FlashException("No matching USB serial port ($stage). Exit USB Drive mode or enter ROM manually, then retry. Connect only one reader.")
+                if (!device.reconnect(result.first, result.second)) {
+                    device.closeConnection()
+                    throw FlashException("Failed to claim current USB serial interface ($stage)")
+                }
+                identity = device.getDeviceInfo()
+                logger.ok("Current USB serial port acquired")
+            },
+            sync = { retries ->
+                checkCancelled()
+                progress(FlashProgress.Syncing)
+                bootloader.sync(retries)
+            },
+            enter = {
+                progress(FlashProgress.Connecting)
+                logger.info("Entering bootloader via DTR/RTS on current USB port...")
+                try {
+                    if (!device.enterBootloader()) logger.warn("CDC control transfers were not acknowledged; checking for ROM re-enumeration")
+                } catch (e: Exception) {
+                    logger.warn("USB control transfer interrupted: ${e.message}; checking for ROM re-enumeration")
+                }
+            },
+            close = device::closeConnection,
+            onAlreadyInRom = { logger.ok("Reader already responds in ROM; no DTR/RTS reset needed") }
+        )
         logger.ok("Bootloader synced")
 
         if (baudRate != 115200) {
@@ -144,7 +138,7 @@ class FlashEngine(
 
     fun connect(progress: (FlashProgress) -> Unit) {
         val result = identify(progress)
-        // A probe session can be reused once; subsequent operations re-enter the ROM.
+        // Mark the session busy until a read-only operation completes or a reboot closes it.
         device.romSessionReady = false
         if (result.conflict) throw FlashException("Conflicting hardware and factory identity; reconnect and investigate")
         if (result.chip != profile.chip) {
@@ -309,6 +303,7 @@ class FlashEngine(
             }
         }
 
+        device.romSessionReady = true
         return status
     }
 
@@ -415,13 +410,22 @@ class FlashEngine(
     private fun resetAfterOperation() {
         device.romSessionReady = false
         logger.info("Rebooting device...")
-        flashWriter.flashEnd(reboot = true)
-        try {
-            device.resetDevice()
-        } catch (_: Exception) {
-            // USB may already be gone after FLASH_END reboot.
-        }
-        logger.ok("Reset command sent")
+        RomConnectionFlow.reboot(
+            request = {
+                flashWriter.flashEnd(reboot = true)
+                try {
+                    device.resetDevice()
+                } catch (_: Exception) {
+                    // FLASH_END can already have reset the USB controller.
+                }
+                logger.ok("Reboot requested (USB may re-enumerate)")
+            },
+            close = {
+                // A successful write is not evidence that the old USB handle still exists.
+                device.closeConnection()
+                logger.info("Old USB connection closed; next operation will acquire a fresh port")
+            }
+        )
     }
 
     class FlashException(message: String) : Exception(message)

@@ -29,6 +29,7 @@ class CdcAcmDevice(
     // State is scoped to the currently claimed connection; ROM chip is re-read before every write.
     var romSessionReady = false
         internal set
+    private var knownSerial: String? = null
     private var mDtr = false
     private var mRts = false
 
@@ -42,13 +43,16 @@ class CdcAcmDevice(
     )
 
     fun getDeviceInfo(): DeviceInfo {
+        // Android may refuse descriptor reads when the old device has already detached.
+        val currentSerial = try { device.serialNumber } catch (_: Exception) { null }
+        if (!currentSerial.isNullOrBlank()) knownSerial = currentSerial
         return DeviceInfo(
             deviceName = device.deviceName,
             vendorId = device.vendorId,
             productId = device.productId,
             manufacturerName = try { device.manufacturerName } catch (_: Exception) { null },
             productName = try { device.productName } catch (_: Exception) { null },
-            serialNumber = try { device.serialNumber } catch (_: Exception) { null }
+            serialNumber = knownSerial
         )
     }
 
@@ -68,6 +72,7 @@ class CdcAcmDevice(
                 bulkInEndpoint = inEp
                 bulkOutEndpoint = outEp
                 claimed = true
+                getDeviceInfo() // cache identity while permission and enumeration are current
                 return true
             }
         }
@@ -105,18 +110,18 @@ class CdcAcmDevice(
      * Set DTR and RTS control lines via CDC ACM SET_CONTROL_LINE_STATE.
      * Native USB Serial/JTAG interprets these control lines internally.
      */
-    fun setDtrRts(dtr: Boolean, rts: Boolean) {
+    fun setDtrRts(dtr: Boolean, rts: Boolean): Boolean {
         mDtr = dtr
         mRts = rts
         val value = (if (mDtr) 0x1 else 0) or (if (mRts) 0x2 else 0)
-        connection.controlTransfer(
+        return connection.controlTransfer(
             USB_RT_ACM,
             SET_CONTROL_LINE_STATE,
             value,
             controlIndex,
             null, 0,
             CONTROL_TIMEOUT_MS
-        )
+        ) >= 0
     }
 
     fun setLineCoding(baud: Int) {
@@ -149,18 +154,20 @@ class CdcAcmDevice(
      * This is different from the classic USB-UART bridge sequence where
      * DTR/RTS are physically wired to GPIO9 and EN.
      */
-    fun enterBootloader() {
+    fun enterBootloader(): Boolean {
         romSessionReady = false
-        setDtrRts(dtr = false, rts = false)
+        val initial = setDtrRts(dtr = false, rts = false)
         Thread.sleep(100)
-        setDtrRts(dtr = true, rts = false)
+        val dtr = setDtrRts(dtr = true, rts = false)
         Thread.sleep(100)
-        setDtrRts(dtr = false, rts = true)
-        setDtrRts(dtr = false, rts = true)
+        val trigger = setDtrRts(dtr = false, rts = true)
+        val repeated = setDtrRts(dtr = false, rts = true)
         Thread.sleep(100)
-        setDtrRts(dtr = false, rts = false)
+        val last = setDtrRts(dtr = false, rts = false)
         Thread.sleep(100)
         clearInputBuffer()
+        // The bus may disappear during the sequence, so failure after the trigger is expected.
+        return initial || dtr || trigger || repeated || last
     }
 
     /**
@@ -196,7 +203,7 @@ class CdcAcmDevice(
      * @return true if reconnection succeeded
      */
     fun reconnect(newDevice: UsbDevice, newConnection: UsbDeviceConnection): Boolean {
-        romSessionReady = false
+        closeConnection()
         device = newDevice
         connection = newConnection
         mDtr = false
@@ -204,14 +211,7 @@ class CdcAcmDevice(
         return open()
     }
 
-    fun close() {
-        romSessionReady = false
-        if (claimed) {
-            dataInterface?.let { connection.releaseInterface(it) }
-            claimed = false
-        }
-        connection.close()
-    }
+    fun close() = closeConnection()
 
     fun isOpen(): Boolean = claimed
 }

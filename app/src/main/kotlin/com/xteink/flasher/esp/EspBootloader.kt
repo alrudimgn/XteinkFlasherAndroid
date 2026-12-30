@@ -14,8 +14,8 @@ class EspBootloader(private val executor: EspCommandExecutor) {
      * to enter bootloader mode via DTR/RTS.
      * @return true if synced successfully
      */
-    fun sync(): Boolean {
-        return executor.trySync(maxRetries = 150)
+    fun sync(maxRetries: Int = 150): Boolean {
+        return executor.trySync(maxRetries = maxRetries)
     }
 
     /**
